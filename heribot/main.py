@@ -92,18 +92,27 @@ class HeribotController:
         self.robot = RobotFizic(
             on_log=self.gui.adauga_log,
             on_pozitie=self._on_robot_telemetrie,
+            on_rotatie=self._on_rotatie_estimata,
             activ=self.robot_real,
         )
         self._robot_conectat_ultim: bool | None = None
         self._start_blocat_anuntat = False  # anunțăm vocal/log blocarea doar o dată per episod
+        self._heading_estimat = 0.0  # heading cumulat din virajele comandate (fără heading în telemetrie)
         if self.robot.activ:
             self.robot.reset_odometrie()
+            self._heading_estimat = 0.0
             self.robot.porneste_telemetrie()
         self.gui.seteaza_stare_robot(
             self.robot_real, self.robot.conectat, f" ({self.robot.adresa})" if self.robot_real else ""
         )
         threading.Thread(target=self._bucla_conexiune_robot, daemon=True, name="robot-conexiune").start()
         threading.Thread(target=self._worker_principal, daemon=True).start()
+
+    def _on_rotatie_estimata(self, grade: float):
+        """Cu firmware-ul original nu avem heading în telemetrie — twin-ul primește
+        unghiul COMANDAT (cumulat), rotit progresiv; simularea urmărește comenzile fizicului."""
+        self._heading_estimat = (self._heading_estimat + grade) % 360
+        self.gui.twin_widget.seteaza_heading(self._heading_estimat)
 
     def _comuta_robot(self) -> bool:
         """
@@ -116,6 +125,7 @@ class HeribotController:
         if self.robot_real:
             if conectat:
                 self.robot.reset_odometrie()
+                self._heading_estimat = 0.0
                 self.robot.porneste_telemetrie()
             self.gui.seteaza_stare_robot(True, conectat, f" ({self.robot.adresa})")
             self.gui.adauga_log(

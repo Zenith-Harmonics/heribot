@@ -65,21 +65,31 @@ class RobotFizic:
         activ: dacă False, toate comenzile sunt no-op (mod doar simulare).
     """
 
-    def __init__(self, on_log=None, activ: bool | None = None, on_pozitie=None):
+    def __init__(self, on_log=None, activ: bool | None = None, on_pozitie=None, on_rotatie=None):
         """
         on_pozitie: callback opțional `on_pozitie(distanta_unitati, stare, event, heading_deg)`
-        apelat la fiecare telemetrie — sursa de adevăr pentru poziția/heading-ul robotului
-        (folosite și pentru sincronizarea digital twin-ului).
+        apelat la fiecare telemetrie — sursa de adevăr pentru poziția robotului.
+        on_rotatie: callback opțional `on_rotatie(grade)` apelat când trimitem un viraj,
+        cu unghiul ESTIMAT (comandat) — cu firmware-ul original (fără heading în
+        telemetrie) ăsta e singurul mod să ținem twin-ul sincronizat la rotație.
         """
         self.on_log = on_log
         self.on_pozitie = on_pozitie
+        self.on_rotatie = on_rotatie
         self.activ = ROBOT_FIZIC_ACTIV if activ is None else activ
         self.conectat = False  # actualizat de _ping / este_conectat / bucla de telemetrie
         self._baza_url = ESP32_URL.rstrip("/")
         self._client = httpx.Client(timeout=5.0)
         self._z_curenta = 0.0  # poziția curentă pe coridor, calculată din comenzi (UNITĂȚI de scenă)
-        self._distanta_telemetrie: float | None = None  # ultima distanță raportată de encodere
-        self._lock = threading.Lock()
+        self._distanta_telemetrie: float | None = None  # poziția ABSOLUTĂ curentă (unități), dedusă din telemetrie
+        # Firmware-ul original face resetOdometry() la fiecare M, deci distance_m din
+        # telemetrie e RELATIVĂ la ultima deplasare. Reconstruim poziția absolută:
+        #   absoluta = _baza_absoluta + _semn_telemetrie * distance_m / SCARA
+        self._baza_absoluta = 0.0        # poziția absolută (unități) la începutul ultimului M
+        self._semn_telemetrie = 1        # +1 robot orientat înainte, -1 după manevră 180°
+        self._sens_deplasare = 1         # orientarea curentă a robotului (se inversează la fiecare 180°)
+        self._ultima_telemetrie_bruta_m: float | None = None
+        self._lock = threading.RLock()  # reentrant: drive_meters apelează _pozitie_absoluta_curenta() ținând lock-ul
         self._telemetrie_event = threading.Event()
         self._telemetrie_thread: threading.Thread | None = None
         self._sse_thread: threading.Thread | None = None
@@ -146,11 +156,23 @@ class RobotFizic:
         return self.cmd(f"V{viteza}")
 
     def reset_odometrie(self) -> bool:
-        """Resetează distanța măsurată la 0 (C)."""
+        """Resetează odometria la 0 (C) — la startul turului, robotul e la intrare (poziția 0)."""
         ok = self.cmd("C")
         with self._lock:
             self._z_curenta = 0.0
+            self._baza_absoluta = 0.0
+            self._semn_telemetrie = 1
+            self._sens_deplasare = 1
+            self._ultima_telemetrie_bruta_m = 0.0
+            self._distanta_telemetrie = 0.0
         return ok
+
+    def _pozitie_absoluta_curenta(self) -> float:
+        """Poziția absolută pe coridor (unități de scenă), din telemetrie sau din comenzi."""
+        with self._lock:
+            if self._ultima_telemetrie_bruta_m is not None:
+                return self._baza_absoluta + self._semn_telemetrie * self._ultima_telemetrie_bruta_m / SCARA_UNITATE_M
+            return self._z_curenta
 
     def drive_meters(self, metri_real: float) -> bool:
         """Deplasare exactă (M<metri>) — ÎN METRI REALI hacia hardware; blocantă pe
@@ -164,8 +186,12 @@ class RobotFizic:
             )
             r.raise_for_status()
             with self._lock:
-                self._z_curenta += metri_real / SCARA_UNITATE_M
-            self._log(f"Deplasare {metri_real:+.3f} m reali (poziție curentă ~{self._z_curenta:.2f} unități)")
+                # firmware-ul original resetează odometria la fiecare M: fixăm baza absolută
+                # înainte de deplasare și memorăm în ce sens se rotește robotul acum
+                self._baza_absoluta = self._pozitie_absoluta_curenta()
+                self._semn_telemetrie = self._sens_deplasare
+                self._z_curenta += self._semn_telemetrie * metri_real / SCARA_UNITATE_M
+            self._log(f"Deplasare {metri_real:+.3f} m reali (poziție curentă ~{self._pozitie_absoluta_curenta():.2f} unități)")
             return True
         except httpx.HTTPError as e:
             self._log(f"Eroare deplasare {metri_real} m: {e}")
@@ -182,6 +208,8 @@ class RobotFizic:
         if not self.activ:
             return
         stanga = directie == "L"
+        if self.on_rotatie:
+            self.on_rotatie(90.0 if stanga else -90.0)  # unghi comandat (estimat)
         self.cmd("Q" if stanga else "P")
         t0 = time.time()
         while time.time() - t0 < 0.8:
@@ -210,6 +238,10 @@ class RobotFizic:
             self.viraj(directie)
             self._asteapta_idle(8.0)
             time.sleep(0.2)
+        if self.on_rotatie:
+            self.on_rotatie(180.0 if directie == "L" else -180.0)  # 2×90° comandat
+        with self._lock:
+            self._sens_deplasare *= -1  # după 180°, „înainte” = sens opus pe coridor
 
     # --- Integrare tur muzeal ---------------------------------------------------
 
@@ -287,9 +319,12 @@ class RobotFizic:
     def _proceseaza_status(self, stare: dict):
         """Procesează un pachet de telemetrie (din /status sau din stream-ul SSE /events)."""
         self.conectat = True
-        # telemetria vine în METRI REALI de la encodere; aplicația lucrează în UNITĂȚI
-        # de scenă (1 unitate = SCARA_UNITATE_M = 15 cm), deci convertim aici
-        self._distanta_telemetrie = float(stare.get("distance_m", 0.0)) / SCARA_UNITATE_M
+        # firmware original: distance_m e relativă la ultimul M și în METRI REALI →
+        # reconstruim poziția absolută în UNITĂȚI de scenă
+        bruta_m = float(stare.get("distance_m", 0.0))
+        with self._lock:
+            self._ultima_telemetrie_bruta_m = bruta_m
+            self._distanta_telemetrie = self._baza_absoluta + self._semn_telemetrie * bruta_m / SCARA_UNITATE_M
         if self.on_pozitie:
             try:
                 self.on_pozitie(
@@ -378,6 +413,29 @@ class RobotFizic:
 
 
 if __name__ == "__main__":
+    import sys as _sys
+
+    if "--calibreaza-viraj" in _sys.argv:
+        # Calibrare viraj fără să modifici firmware-ul: trimite L pentru VIRAJ_MS,
+        # tu măsori cu telefonul/protractorul câte grade a rotit efectiv, iar scriptul
+        # calculează HERIBOT_VIRAJ_MS corect pentru 90°.
+        robot = RobotFizic(on_log=lambda e, m, t: print(f"[{e}] {m}"), activ=True)
+        print(f"Trimit viraj stânga timp de {VIRAJ_MS} ms (L + S)...")
+        robot.cmd("L")
+        time.sleep(VIRAJ_MS / 1000.0)
+        robot.cmd("S")
+        time.sleep(0.5)
+        try:
+            unghi = float(input("Câte grade a rotit robotul efectiv (ex. 75)? ").replace(",", "."))
+        except ValueError:
+            unghi = 0.0
+        if 5 < unghi < 360:
+            sugerat = VIRAJ_MS * 90.0 / unghi
+            print(f"Rată măsurată: {unghi / (VIRAJ_MS / 1000.0):.1f} grade/s.")
+            print(f"Pentru 90° exact setează în .env:  HERIBOT_VIRAJ_MS={sugerat:.0f}")
+        robot.inchide()
+        _sys.exit(0)
+
     # Demo fără hardware: server HTTP mock local + comenzi trimise către el.
     import json as _json
     from http.server import BaseHTTPRequestHandler, HTTPServer
