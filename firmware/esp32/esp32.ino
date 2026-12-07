@@ -2,8 +2,8 @@
 #include <WebServer.h>
 #include <ESPmDNS.h>
 
-const char* ssid = "TP-Link_9E20";
-const char* password = "13342999";
+const char* ssid = "******";
+const char* password = "********";
 
 WebServer server(80);
 
