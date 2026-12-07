@@ -15,6 +15,9 @@ QOpenGLWidget (60 fps pe GPU, 30+ și pe randare software). Widget-ul poate fi:
     python Python/vizualizare_3d.py --port 9878
     python Python/vizualizare_3d.py --self-test /tmp/frame.png   # măsoară fps și salvează un frame
 
+Interacțiune cameră (modul „urmarire”): drag cu mouse-ul = orbitare în jurul
+robotului, rotița = zoom. La schimbarea obiectivului, camera revine în spatele robotului.
+
 API thread-safe al widget-ului (apelabil și din worker threads):
     seteaza_stare(stare, nivel_audio=0.0)
     actualizeaza_obiectiv(obiectiv, index, total)
@@ -28,6 +31,7 @@ Notă coordonate: trimesh folosește convenția glTF Y-up → în acest fișier 
 import json
 import math
 import os
+import re
 import socket
 import sys
 import threading
@@ -35,7 +39,7 @@ import threading
 import numpy as np
 import trimesh
 from OpenGL import GL
-from PySide6.QtCore import QTimer
+from PySide6.QtCore import Qt, QTimer
 from PySide6.QtGui import QSurfaceFormat
 from PySide6.QtOpenGLWidgets import QOpenGLWidget
 from PySide6.QtWidgets import QApplication, QMainWindow
@@ -57,20 +61,28 @@ CULORI_STARE = {
     "MUT": (0.392, 0.455, 0.545),
 }
 
-# Ancorele obiectivelor (poziții pe podea, în fața exponatelor), măsurate din
-# muzeu_bucovina.glb; id-ul corespunde cu OBIECTIVE_MUZEU din obiective.py.
-# Coordonate trimesh: (x, y=0, z) cu z = -y_blender; (poziție, rotație pe Y în grade)
-ANCORE = {
-    1: ((-0.55, 0.0, -2.50), 90.0),    # L1 — Stânga
-    2: ((0.55, 0.0, -2.72), -90.0),    # R1 — Dreapta
-    3: ((-0.55, 0.0, -6.00), 90.0),    # L2 — Stânga
-    4: ((0.55, 0.0, -6.00), -90.0),    # R2 — Dreapta
-    5: ((-0.55, 0.0, -9.50), 90.0),    # L3 — Stânga
-    6: ((0.55, 0.0, -9.50), -90.0),    # R3 — Dreapta
+# Ordinea obiectivelor din tur (oglindă din obiective.py): id -> (prefix exponat, parte)
+ORDINE_OBIECTIVE = {
+    1: ("L1", "Stânga"),
+    2: ("R1", "Dreapta"),
+    3: ("L2", "Stânga"),
+    4: ("R2", "Dreapta"),
+    5: ("L3", "Stânga"),
+    6: ("R3", "Dreapta"),
 }
 
+DISTANTA_ANCHORA = 0.55   # la ce distanță de perete se oprește robotul (m)
 CULOARE_MARCAJ = (0.05, 0.60, 0.95)
+ALPHA_STICLA = 0.22       # transparența vitrinelor
 Z_BALIZA = 0.45
+
+# Pozițiile luminilor punctiforme din tavan, după luminile Point_* din model
+# (coordonate trimesh: y în sus, coridorul spre -Z)
+POZITII_LUMINI = [
+    (0.0, 2.3, -2.5),
+    (0.0, 2.3, -7.0),
+    (0.0, 2.3, -11.5),
+]
 
 # --- Matrici 4x4 (row-major, trimise la OpenGL cu transpose=GL_TRUE) ------------
 
@@ -136,16 +148,60 @@ def culoare_material(mesh: trimesh.Trimesh) -> tuple:
         return (0.8, 0.8, 0.8)
 
 
+def este_sticla(mesh: trimesh.Trimesh) -> bool:
+    """Detectează materialele transparente (vitrine): nume 'glass', alfa < 1 sau transmisie."""
+    try:
+        mat = mesh.visual.material
+        nume = (getattr(mat, "name", "") or "").lower()
+        factor = getattr(mat, "baseColorFactor", [255, 255, 255, 255])
+        transmisie = getattr(mat, "transmissionFactor", 0.0) or 0.0
+        return "glass" in nume or "sticla" in nume or factor[3] < 250 or transmisie > 0
+    except Exception:
+        return False
+
+
 def incarca_meshuri_din_glb(cale: str) -> list:
-    """Returnează [(trimesh.Trimesh în coordonate lume, culoare), ...] pentru un .glb."""
+    """
+    Returnează [(trimesh.Trimesh în coordonate lume, culoare, este_sticla), ...]
+    pentru un .glb, păstrând ierarhia de noduri (fiecare geometrie în lume).
+    """
     scena = trimesh.load(cale, force="scene")
     rezultat = []
     for nod in scena.graph.nodes_geometry:
         matrice, nume_geom = scena.graph[nod]
         mesh = scena.geometry[nume_geom].copy()
         mesh.apply_transform(matrice)
-        rezultat.append((mesh, culoare_material(mesh)))
+        rezultat.append((mesh, culoare_material(mesh), este_sticla(mesh)))
     return rezultat
+
+
+def calculeaza_ancore(scena) -> dict:
+    """
+    Calculează ancorele obiectivelor din nodurile L1..L3 / R1..R3 ale muzeului:
+    id -> (poziție pe podea în fața exponatului, rotație pe Y în grade).
+    """
+    grupuri = {}
+    for nod in scena.graph.nodes_geometry:
+        potrivire = re.match(r"^([LR]\d+)_", nod)
+        if not potrivire:
+            continue
+        matrice, nume_geom = scena.graph[nod]
+        mesh = scena.geometry[nume_geom]
+        colturi = trimesh.bounds.corners(mesh.bounds) @ matrice[:3, :3].T + matrice[:3, 3]
+        grup = grupuri.setdefault(potrivire.group(1), {"min": colturi.min(axis=0), "max": colturi.max(axis=0)})
+        grup["min"] = np.minimum(grup["min"], colturi.min(axis=0))
+        grup["max"] = np.maximum(grup["max"], colturi.max(axis=0))
+
+    ancore = {}
+    for id_ob, (prefix, parte) in ORDINE_OBIECTIVE.items():
+        if prefix not in grupuri:
+            continue
+        centru = (grupuri[prefix]["min"] + grupuri[prefix]["max"]) / 2
+        semn = 1.0 if centru[0] > 0 else -1.0
+        pozitie = (semn * DISTANTA_ANCHORA, 0.0, float(centru[2]))
+        rotatie = 90.0 if parte == "Stânga" else -90.0
+        ancore[id_ob] = (pozitie, rotatie)
+    return ancore
 
 
 # --- Shader ----------------------------------------------------------------------
@@ -156,8 +212,10 @@ layout(location = 0) in vec3 aPos;
 layout(location = 1) in vec3 aNormal;
 uniform mat4 uModel, uView, uProj;
 out vec3 vNormal;
+out vec3 vWorld;
 void main() {
     vec4 lume = uModel * vec4(aPos, 1.0);
+    vWorld = lume.xyz;
     vNormal = mat3(uModel) * aNormal;
     gl_Position = uProj * uView * lume;
 }
@@ -166,13 +224,28 @@ void main() {
 FRAGMENT_SHADER = """
 #version 330 core
 in vec3 vNormal;
+in vec3 vWorld;
 uniform vec3 uColor;
+uniform float uAlpha;
+uniform vec3 uLuminiPunct[3];
 out vec4 FragColor;
+
 void main() {
-    vec3 lumina_dir = normalize(vec3(0.3, -1.0, 0.4));
-    float dif = max(dot(normalize(vNormal), -lumina_dir), 0.0);
-    vec3 col = uColor * (0.35 + 0.75 * dif);
-    FragColor = vec4(col, 1.0);
+    vec3 N = normalize(vNormal);
+    // lumină ambientală hemisferică (tavan mai deschis, podea mai închisă)
+    vec3 hemi = mix(vec3(0.16, 0.15, 0.14), vec3(0.50, 0.55, 0.65), N.y * 0.5 + 0.5);
+    vec3 col = uColor * hemi * 1.15;
+    // lumină direcțională (umple umbrele)
+    vec3 Ldir = normalize(vec3(0.3, -1.0, 0.4));
+    col += uColor * max(dot(N, -Ldir), 0.0) * 0.30;
+    // cele 3 lumini punctiforme din tavanul coridorului
+    for (int i = 0; i < 3; i++) {
+        vec3 d = uLuminiPunct[i] - vWorld;
+        float dist = length(d);
+        float att = 2.5 / (1.0 + 0.6 * dist * dist);
+        col += uColor * max(dot(N, d / max(dist, 1e-4)), 0.0) * att;
+    }
+    FragColor = vec4(col, uAlpha);
 }
 """
 
@@ -198,8 +271,10 @@ def compileaza_program() -> int:
 class MeshGL:
     """Un mesh trimesh uploadat pe GPU (VAO/VBO/IBO) cu culoare uniformă."""
 
-    def __init__(self, mesh: trimesh.Trimesh, culoare: tuple):
+    def __init__(self, mesh: trimesh.Trimesh, culoare: tuple, alpha: float = 1.0):
         self.culoare = culoare
+        self.alpha = alpha
+        self.centru = mesh.centroid  # pentru sortarea transparențelor
         self.n_faces = len(mesh.faces)
         self._inter = np.hstack([mesh.vertices, mesh.vertex_normals]).astype(np.float32)
         self._faces = mesh.faces.astype(np.uint32)
@@ -226,6 +301,7 @@ class MeshGL:
         GL.glUniformMatrix4fv(GL.glGetUniformLocation(program, "uView"), 1, GL.GL_TRUE, view)
         GL.glUniformMatrix4fv(GL.glGetUniformLocation(program, "uProj"), 1, GL.GL_TRUE, proj)
         GL.glUniform3f(GL.glGetUniformLocation(program, "uColor"), *self.culoare)
+        GL.glUniform1f(GL.glGetUniformLocation(program, "uAlpha"), self.alpha)
         GL.glBindVertexArray(self._vao)
         GL.glDrawElements(GL.GL_TRIANGLES, self.n_faces * 3, GL.GL_UNSIGNED_INT, None)
         GL.glBindVertexArray(0)
@@ -238,6 +314,9 @@ class Twin3DWidget(QOpenGLWidget):
     """
     Widget OpenGL care randează muzeul + robotul și reacționează la starea live.
     Poate fi încorporat într-o altă fereastră (gui.py) sau rulat standalone (main()).
+
+    În modul „urmarire”, camera poate fi orbitată cu mouse-ul în jurul robotului
+    (drag = yaw/pitch, rotiță = zoom); la fiecare obiectiv nou camera revine în spate.
     """
 
     def __init__(self, parent=None):
@@ -248,14 +327,24 @@ class Twin3DWidget(QOpenGLWidget):
         self._nivel = 0.0
         self._camera = "urmarire"
         self._id_obiectiv = 1
-        self._tinta_poz = np.array(ANCORE[1][0], dtype=np.float32)
-        self._tinta_rot = ANCORE[1][1]
+        self._tinta_poz = None
+        self._tinta_rot = 0.0
 
         # Poziția robotului (pornire la intrare, orientat înspre coridor = -Z)
         self.robot_poz = np.array([0.0, 0.0, -1.0], dtype=np.float32)
         self.robot_rot = 0.0
 
+        # Orbită cameră în modul urmărire (yaw, pitch, distanță)
+        self._yaw = 0.0
+        self._pitch = 0.45
+        self._distanta = 2.8
+        self._drag_activ = None
+
         self._incarca_modele()
+        if self._tinta_poz is None:  # fallback dacă modelul nu are prefixele L/R
+            self._tinta_poz = np.array([0.0, 0.0, -2.5], dtype=np.float32)
+            self._tinta_rot = 90.0
+
         self._frame_count = 0
         self._timer = QTimer(self)
         self._timer.timeout.connect(self.update)
@@ -270,13 +359,16 @@ class Twin3DWidget(QOpenGLWidget):
             self._nivel = max(0.0, min(1.0, float(nivel_audio)))
 
     def actualizeaza_obiectiv(self, obiectiv: dict, index: int, total: int):
-        """Robotul se deplasează lin la ancora obiectivului curent."""
+        """Robotul se deplasează lin la ancora obiectivului curent; camera revine în spate."""
         id_ob = obiectiv.get("id", 1)
-        if id_ob in ANCORE:
-            with self._lock:
-                self._id_obiectiv = id_ob
-                self._tinta_poz = np.array(ANCORE[id_ob][0], dtype=np.float32)
-                self._tinta_rot = ANCORE[id_ob][1]
+        ancora = self._ancore.get(id_ob)
+        if ancora is None:
+            return
+        with self._lock:
+            self._id_obiectiv = id_ob
+            self._tinta_poz = np.array(ancora[0], dtype=np.float32)
+            self._tinta_rot = ancora[1]
+        self._yaw, self._pitch, self._distanta = 0.0, 0.45, 2.8
 
     def seteaza_camera(self, mod: str):
         """Comută camera: "urmarire" (robot) sau "ansamblu"."""
@@ -287,14 +379,54 @@ class Twin3DWidget(QOpenGLWidget):
         """Oprește bucla de randare (la închiderea aplicației)."""
         self._timer.stop()
 
+    # --- Interacțiune mouse (orbitare cameră) --------------------------------------
+
+    def mousePressEvent(self, event):
+        if event.button() == Qt.MouseButton.LeftButton:
+            self._drag_activ = (event.position().x(), event.position().y())
+        super().mousePressEvent(event)
+
+    def mouseMoveEvent(self, event):
+        if self._drag_activ is not None:
+            x, y = event.position().x(), event.position().y()
+            dx, dy = x - self._drag_activ[0], y - self._drag_activ[1]
+            self._drag_activ = (x, y)
+            self._yaw -= dx * 0.006
+            self._pitch = float(np.clip(self._pitch + dy * 0.006, -0.05, 1.35))
+            self.update()
+        super().mouseMoveEvent(event)
+
+    def mouseReleaseEvent(self, event):
+        if event.button() == Qt.MouseButton.LeftButton:
+            self._drag_activ = None
+        super().mouseReleaseEvent(event)
+
+    def wheelEvent(self, event):
+        self._distanta = float(np.clip(self._distanta * (1.0 - event.angleDelta().y() * 0.001), 1.2, 7.0))
+        self.update()
+        super().wheelEvent(event)
+
     # --- Intern -------------------------------------------------------------------
 
     def _incarca_modele(self):
-        self.meshuri_muzeu = incarca_meshuri_din_glb(CALE_MUZEU)
+        scena_muzeu = trimesh.load(CALE_MUZEU, force="scene")
+        self._ancore = calculeaza_ancore(scena_muzeu)
+        self.meshuri_muzeu = []
+        self.sticle_muzeu = []  # (mesh, culoare) — transparente, randate separat
+        for nod in scena_muzeu.graph.nodes_geometry:
+            matrice, nume_geom = scena_muzeu.graph[nod]
+            mesh = scena_muzeu.geometry[nume_geom].copy()
+            mesh.apply_transform(matrice)
+            culoare = culoare_material(mesh)
+            if este_sticla(mesh):
+                self.sticle_muzeu.append((mesh, culoare))
+            else:
+                self.meshuri_muzeu.append((mesh, culoare))
+
         self.meshuri_robot = incarca_meshuri_din_glb(CALE_ROBOT)
 
         # Centrul robotului în spațiul local (ca să-l așezăm cu centrul pe poziția curentă)
-        toate = trimesh.util.concatenate([m for m, _ in self.meshuri_robot])
+        toate = trimesh.util.concatenate([m for m, _, _ in self.meshuri_robot])
         minime, maxime = toate.bounds
         self.robot_offset = np.array(
             [-(minime[0] + maxime[0]) / 2, -minime[1], -(minime[2] + maxime[2]) / 2], dtype=np.float32
@@ -302,23 +434,36 @@ class Twin3DWidget(QOpenGLWidget):
 
         cilindru = trimesh.creation.cylinder(radius=0.3, height=0.02, sections=48)
         self.marcaje = []
-        for poz, _ in ANCORE.values():
+        for poz, _ in self._ancore.values():
             m = cilindru.copy()
             m.apply_translation([poz[0], 0.01, poz[2]])
-            self.marcaje.append((m, CULOARE_MARCAJ))
+            self.marcaje.append((m, CULOARE_MARCAJ, 1.0))
         self.baliza_mesh = trimesh.creation.icosphere(subdivisions=2, radius=0.06)
+
+        # ținta inițială = primul obiectiv
+        if self._ancore:
+            poz, rot = next(iter(self._ancore.values()))
+            self._tinta_poz = np.array(poz, dtype=np.float32)
+            self._tinta_rot = rot
 
     def initializeGL(self):
         GL.glEnable(GL.GL_DEPTH_TEST)
+        GL.glEnable(GL.GL_CULL_FACE)
         GL.glClearColor(0.04, 0.05, 0.07, 1.0)
         self.program = compileaza_program()
-        self._gl_muzeu = [self._upload(m, c) for m, c in self.meshuri_muzeu]
-        self._gl_robot = [self._upload(m, c) for m, c in self.meshuri_robot]
-        self._gl_marcaje = [self._upload(m, c) for m, c in self.marcaje]
-        self._gl_baliza = self._upload(self.baliza_mesh, (1.0, 0.55, 0.1))
+        loc = GL.glGetUniformLocation(self.program, "uLuminiPunct")
+        GL.glUseProgram(self.program)
+        GL.glUniform3f(loc, *[0.0, 0.0, 0.0])  # placeholder; setăm vectorul mai jos
+        lumini = np.array(POZITII_LUMINI, dtype=np.float32)
+        GL.glUniform3fv(loc, 3, lumini)
+        self._gl_muzeu = [self._upload(m, c, 1.0) for m, c in self.meshuri_muzeu]
+        self._gl_sticle = [self._upload(m, c, ALPHA_STICLA) for m, c in self.sticle_muzeu]
+        self._gl_robot = [self._upload(m, c, 1.0) for m, c, _ in self.meshuri_robot]
+        self._gl_marcaje = [self._upload(m, c, a) for m, c, a in self.marcaje]
+        self._gl_baliza = self._upload(self.baliza_mesh, (1.0, 0.55, 0.1), 1.0)
 
-    def _upload(self, mesh, culoare) -> MeshGL:
-        mg = MeshGL(mesh, culoare)
+    def _upload(self, mesh, culoare, alpha) -> MeshGL:
+        mg = MeshGL(mesh, culoare, alpha)
         mg.upload()
         return mg
 
@@ -328,34 +473,44 @@ class Twin3DWidget(QOpenGLWidget):
     def _matrice_robot(self) -> np.ndarray:
         return translatie(*self.robot_poz) @ rot_y(self.robot_rot) @ translatie(*self.robot_offset)
 
+    def _camera_urmarire(self):
+        """Cameră în spatele robotului, cu orbita controlată de mouse (yaw/pitch/distanță)."""
+        cp, sp = math.cos(self._pitch), math.sin(self._pitch)
+        local = np.array(
+            [
+                self._distanta * math.sin(self._yaw) * cp,
+                self._distanta * sp + 0.4,
+                self._distanta * math.cos(self._yaw) * cp,
+            ],
+            dtype=np.float32,
+        )
+        rot = rot_y(self.robot_rot)
+        ochi = self.robot_poz + (rot @ np.append(local, 1.0))[:3]
+        # camera rămâne în interiorul coridorului (x: ±1.45, z: 0 .. -14)
+        ochi[0] = float(np.clip(ochi[0], -1.2, 1.2))
+        ochi[2] = float(np.clip(ochi[2], -13.5, -0.3))
+        tinta = self.robot_poz + (rot @ np.array([0.0, 0.5, -1.0, 1.0], dtype=np.float32))[:3]
+        return ochi, tinta
+
     def paintGL(self):
         with self._lock:
             stare = self._stare
             nivel = self._nivel
             camera_mod = self._camera
-            tinta_poz = self._tinta_poz.copy()
+            tinta_poz = None if self._tinta_poz is None else self._tinta_poz.copy()
             tinta_rot = self._tinta_rot
 
         # Glide lin spre țintă
-        self.robot_poz += (tinta_poz - self.robot_poz) * 0.12
-        diferenta = (tinta_rot - self.robot_rot + 180) % 360 - 180
-        self.robot_rot += diferenta * 0.12
+        if tinta_poz is not None:
+            self.robot_poz += (tinta_poz - self.robot_poz) * 0.12
+            diferenta = (tinta_rot - self.robot_rot + 180) % 360 - 180
+            self.robot_rot += diferenta * 0.12
 
         aspect = self.width() / max(1, self.height())
         proj = perspectiva(55.0, aspect, 0.05, 100.0)
 
         if camera_mod == "urmarire":
-            rot = rot_y(self.robot_rot)
-
-            def roteste(offset: tuple) -> np.ndarray:
-                # rotație 4x4 aplicată unui punct 3D (w=1)
-                return (rot @ np.array([*offset, 1.0], dtype=np.float32))[:3]
-
-            ochi = self.robot_poz + roteste((0.0, 1.7, 2.2))
-            # camera rămâne în interiorul coridorului (x: ±1.45, z: 0 .. -14)
-            ochi[0] = float(np.clip(ochi[0], -1.2, 1.2))
-            ochi[2] = float(np.clip(ochi[2], -13.5, -0.3))
-            tinta_cam = self.robot_poz + roteste((0.0, 0.5, -1.5))
+            ochi, tinta_cam = self._camera_urmarire()
         else:
             ochi = np.array([0.0, 2.8, -0.6], dtype=np.float32)
             tinta_cam = np.array([0.0, 0.7, -8.0], dtype=np.float32)
@@ -380,6 +535,18 @@ class Twin3DWidget(QOpenGLWidget):
         puls = 1.0 + nivel * 1.2 if stare in ("CAPTEAZA_VOCE", "VORBESTE") else 1.0
         model_baliza = model_robot @ translatie(0.0, Z_BALIZA, 0.0) @ np.diag([puls, puls, puls, 1.0]).astype(np.float32)
         self._gl_baliza.draw(self.program, model_baliza, view, proj)
+
+        # Sticla (vitrine): transparență, după opace, sortată de la depărtare spre cameră
+        GL.glEnable(GL.GL_BLEND)
+        GL.glBlendFunc(GL.GL_SRC_ALPHA, GL.GL_ONE_MINUS_SRC_ALPHA)
+        GL.glDepthMask(GL.GL_FALSE)
+        GL.glDisable(GL.GL_CULL_FACE)
+        sticle_sortate = sorted(self._gl_sticle, key=lambda m: -np.linalg.norm(m.centru - ochi))
+        for mg in sticle_sortate:
+            mg.draw(self.program, ident, view, proj)
+        GL.glEnable(GL.GL_CULL_FACE)
+        GL.glDepthMask(GL.GL_TRUE)
+        GL.glDisable(GL.GL_BLEND)
 
         self._frame_count += 1
 
@@ -424,7 +591,7 @@ def porneste_server_socket(port: int, widget: Twin3DWidget, oprit: threading.Eve
             if msg.get("tip") == "stare":
                 widget.seteaza_stare(str(msg.get("stare", "INIT")), float(msg.get("nivel", 0.0)))
             elif msg.get("tip") == "obiectiv":
-                widget.actualizeaza_obiectiv({"id": int(msg.get("id", 1))}, 0, 6)
+                widget.actualizeaza_obiectiv({"id": int(msg.get("id", 1))}, 0, len(ORDINE_OBIECTIVE))
             elif msg.get("tip") == "camera":
                 widget.seteaza_camera(str(msg.get("mod", "urmarire")))
     conn.close()
