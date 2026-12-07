@@ -2,6 +2,7 @@ import os
 import re
 import io
 import time
+import random
 import hashlib
 import asyncio
 import edge_tts
@@ -14,10 +15,37 @@ try:
 except ImportError:
     HAS_PYTTSX3 = False
 
+CONECTORI_PE_INTENTIE = {
+    "NAV": [
+        "Cu mare drag, haideți să ne îndreptăm chiar acum spre acel exponat!",
+        "Sigur că da, pornim imediat către oprirea cerută!",
+        "Cu plăcere, vă conduc chiar acum la acest obiectiv din muzeu!",
+    ],
+    "REC": [
+        "Cu mare drag, am o sugestie excelentă din colecția noastră!",
+        "Cu plăcere, haideți să vedem ce comori mai ascunde muzeul nostru!",
+        "Bineînțeles, vă recomand imediat o oprire cu totul specială!",
+    ],
+    "DET": [
+        "Cu mare plăcere, haideți să descoperim împreună povestea și detaliile acestui exponat.",
+        "Desigur, vă prezint imediat cele mai fascinante detalii despre această piesă.",
+        "Cu drag, iată ce face acest exponat atât de valoros în patrimoniul Bucovinei.",
+    ],
+    "ANS": [
+        "Cu drag vă răspund, iată informația pe care o căutați.",
+        "Imediat vă ofer acest detaliu din istoria colecției noastre.",
+        "Să clarificăm imediat acest aspect interesant!",
+    ],
+}
+
+TOATE_REPLICILE_CONECTOR = [
+    fraza for lista in CONECTORI_PE_INTENTIE.values() for fraza in lista
+]
+
 
 class MotorVocal:
     def __init__(self):
-        pygame.mixer.init()
+        pygame.mixer.init(frequency=24000, buffer=512)
         self.cache_ram: dict[str, bytes] = {}
         os.makedirs(CACHE_DIR, exist_ok=True)
 
@@ -27,7 +55,7 @@ class MotorVocal:
         return [p.strip() for p in propozitii if re.search(r"[a-zA-ZăâîșțĂÂÎȘȚ0-9]", p)]
 
     async def _genereaza_mp3_async(self, text: str, voce: str) -> io.BytesIO:
-        communicate = edge_tts.Communicate(text, voce, rate="+5%")
+        communicate = edge_tts.Communicate(text, voce, rate="+8%")
         mp3_fp = io.BytesIO()
         async for chunk in communicate.stream():
             if chunk["type"] == "audio":
@@ -43,7 +71,7 @@ class MotorVocal:
         try:
             temp_wav = os.path.join(CACHE_DIR, "temp_offline.wav")
             engine = pyttsx3.init()
-            engine.setProperty("rate", 165)
+            engine.setProperty("rate", 170)
             engine.save_to_file(text, temp_wav)
             engine.runAndWait()
             with open(temp_wav, "rb") as f:
@@ -61,9 +89,8 @@ class MotorVocal:
                 return mp3_fp.getvalue()
             except Exception as e:
                 print(f"⚠️ Eroare Edge-TTS (încercarea {incercare + 1}/3, {voce_curenta}): {e}")
-                time.sleep(0.35 * (incercare + 1))
+                time.sleep(0.25 * (incercare + 1))
 
-        print("⚠️ Edge-TTS indisponibil. Folosesc fallback-ul vocal offline...")
         return self._genereaza_fallback_offline(text)
 
     def obtine_audio(self, text: str) -> io.BytesIO | None:
@@ -90,6 +117,11 @@ class MotorVocal:
             return io.BytesIO(date_audio)
 
         return None
+
+    def obtine_conector_dupa_intentie(self, intentie: str) -> tuple[str, io.BytesIO | None]:
+        cheie = intentie if intentie in CONECTORI_PE_INTENTIE else "ANS"
+        text = random.choice(CONECTORI_PE_INTENTIE[cheie])
+        return text, self.obtine_audio(text)
 
     def reda_buffer(self, audio_fp: io.BytesIO):
         pygame.mixer.music.load(audio_fp)

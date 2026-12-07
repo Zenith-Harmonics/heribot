@@ -1,26 +1,242 @@
 import math
 import queue
 import threading
-import tkinter as tk
-from tkinter import ttk
+from PySide6.QtCore import Qt, QTimer, Signal, QObject, QRectF, QPointF
+from PySide6.QtGui import QPainter, QColor, QPen, QBrush, QFont, QKeySequence, QShortcut
+from PySide6.QtWidgets import (
+    QWidget,
+    QVBoxLayout,
+    QHBoxLayout,
+    QFrame,
+    QLabel,
+    QPushButton,
+    QTextEdit,
+    QLineEdit,
+    QProgressBar,
+    QComboBox,
+    QSizePolicy,
+)
 
 
-class HeribotGUI:
-    BG_MAIN = "#0F172A"
-    BG_CARD = "#1E293B"
-    BG_INPUT = "#0B1120"
-    TEXT_PRIMARY = "#F8FAFC"
-    TEXT_MUTED = "#94A3B8"
-    ACCENT_BLUE = "#38BDF8"
-    ACCENT_GREEN = "#34D399"
-    ACCENT_LIME = "#A3E635"    # Când utilizatorul vorbește activ
-    ACCENT_AMBER = "#FBBF24"
-    ACCENT_RED = "#F87171"
-    ACCENT_MUTED = "#64748B"   # Microfon oprit (Mod doar chat)
+class _UIBridge(QObject):
+    """Punte Qt Signals/Slots pentru actualizări 100% thread-safe din worker-ul audio."""
+    sig_stare = Signal(str, str, str, float)
+    sig_log = Signal(str, str, str)
+    sig_obiectiv = Signal(dict, int, int)
+    sig_inchide = Signal()
+
+
+class AvatarWidget(QWidget):
+    """Widget dedicat pentru fața animată a robotului (randare vectorială cu antialiasing)."""
+
+    CULORI = {
+        "INIT": "#FBBF24",
+        "CALIBRARE": "#FBBF24",
+        "ASCULTA": "#34D399",
+        "CAPTEAZA_VOCE": "#A3E635",
+        "PROCESEAZA": "#FBBF24",
+        "VORBESTE": "#38BDF8",
+        "INTRERUPT": "#F87171",
+        "MUT": "#64748B",
+    }
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setFixedSize(268, 184)
+        self.stare = "INIT"
+        self.anim_phase = 0.0
+        self.nivel_audio = 0.0
+
+    def avanseaza_animatia(self, stare: str, nivel_audio: float):
+        self.stare = stare
+        self.nivel_audio = nivel_audio
+        self.anim_phase += 0.28
+        self.update()
+
+    def paintEvent(self, event):
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+
+        culoare_hex = self.CULORI.get(self.stare, "#38BDF8")
+        culoare = QColor(culoare_hex)
+
+        # Fundal + chenar rotunjit dinamic
+        rect = QRectF(2, 2, self.width() - 4, self.height() - 4)
+        painter.setBrush(QBrush(QColor("#0B1120")))
+        painter.setPen(QPen(culoare, 2.5))
+        painter.drawRoundedRect(rect, 14, 14)
+
+        # Clipire periodică
+        clipeste = (int(self.anim_phase * 10) % 45) == 0
+        inaltime_ochi = 4.0 if clipeste else (36.0 if self.stare == "CAPTEAZA_VOCE" else 30.0)
+        latime_ochi = 36.0
+
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(QBrush(culoare))
+
+        # Ochi stâng și ochi drept
+        painter.drawEllipse(QRectF(70, 60 - inaltime_ochi / 2, latime_ochi, inaltime_ochi))
+        painter.drawEllipse(QRectF(162, 60 - inaltime_ochi / 2, latime_ochi, inaltime_ochi))
+
+        cx = self.width() / 2.0
+        cy = 128.0
+
+        if self.stare == "VORBESTE":
+            pen = QPen(culoare, 5.0, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap)
+            painter.setPen(pen)
+            for i in range(-3, 4):
+                x = cx + i * 14
+                amp = 8.0 + abs(math.sin(self.anim_phase + i * 0.8)) * 22.0
+                painter.drawLine(QPointF(x, cy - amp), QPointF(x, cy + amp))
+
+        elif self.stare == "CAPTEAZA_VOCE":
+            pen = QPen(culoare, 5.0, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap)
+            painter.setPen(pen)
+            nivel = max(0.35, self.nivel_audio)
+            for i in range(-4, 5):
+                x = cx + i * 13
+                factor = 1.0 - (abs(i) * 0.14)
+                amp = (10.0 + abs(math.sin(self.anim_phase * 1.4 + i * 0.7)) * 24.0) * nivel * factor
+                painter.drawLine(QPointF(x, cy - amp), QPointF(x, cy + amp))
+
+        elif self.stare == "ASCULTA":
+            r1 = 10.0 + math.sin(self.anim_phase * 0.7) * 4.0
+            r2 = 18.0 + math.sin(self.anim_phase * 0.7) * 5.0
+            painter.setBrush(QBrush(culoare))
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.drawEllipse(QPointF(cx, cy), r1, r1)
+
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.setPen(QPen(culoare, 2.0))
+            painter.drawEllipse(QPointF(cx, cy), r2, r2)
+
+        elif self.stare == "PROCESEAZA":
+            painter.setBrush(QBrush(culoare))
+            painter.setPen(Qt.PenStyle.NoPen)
+            for i in range(-1, 2):
+                dy = math.sin(self.anim_phase + i) * 6.0
+                painter.drawEllipse(QPointF(cx + i * 20, cy + dy), 5.0, 5.0)
+
+        elif self.stare == "MUT":
+            pen = QPen(culoare, 4.0, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap)
+            painter.setPen(pen)
+            painter.drawLine(QPointF(cx - 28, cy), QPointF(cx + 28, cy))
+            painter.setFont(QFont("Segoe UI", 8, QFont.Weight.Bold))
+            painter.drawText(QRectF(0, 146, self.width(), 24), Qt.AlignmentFlag.AlignCenter, "DOAR CHAT")
+
+        else:
+            pen = QPen(culoare, 3.0, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap)
+            painter.setPen(pen)
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            # Arc de zâmbet neutru (în Qt unghiurile sunt în 1/16 de grad)
+            painter.drawArc(QRectF(cx - 30, cy - 16, 60, 28), 200 * 16, 140 * 16)
+
+
+class HeribotGUI(QWidget):
+    STYLESHEET = """
+        QWidget#MainWindow {
+            background-color: #0F172A;
+            color: #F8FAFC;
+            font-family: "Segoe UI", sans-serif;
+        }
+        QFrame#Card {
+            background-color: #1E293B;
+            border-radius: 12px;
+        }
+        QFrame#HeaderBar {
+            background-color: #1E293B;
+            border-bottom: 1px solid #334155;
+        }
+        QLabel#TitleLabel {
+            font-size: 20px;
+            font-weight: bold;
+            color: #F8FAFC;
+        }
+        QLabel#SubtitleLabel {
+            font-size: 13px;
+            color: #94A3B8;
+        }
+        QLabel#SectionHeader {
+            font-size: 11px;
+            font-weight: bold;
+            color: #94A3B8;
+            letter-spacing: 0.5px;
+        }
+        QLabel#ObjStepLabel {
+            font-size: 12px;
+            font-weight: bold;
+            color: #38BDF8;
+        }
+        QLabel#ObjTitleLabel {
+            font-size: 19px;
+            font-weight: bold;
+            color: #F8FAFC;
+        }
+        QLabel#ObjDescLabel {
+            font-size: 13px;
+            color: #CBD5E1;
+        }
+        QTextEdit#ChatLog {
+            background-color: #0B1120;
+            color: #F8FAFC;
+            border: 1px solid #334155;
+            border-radius: 8px;
+            padding: 10px;
+            font-size: 13px;
+        }
+        QLineEdit#ChatInput {
+            background-color: #0B1120;
+            color: #F8FAFC;
+            border: 1px solid #334155;
+            border-radius: 8px;
+            padding: 9px 12px;
+            font-size: 14px;
+        }
+        QLineEdit#ChatInput:focus {
+            border: 1.5px solid #34D399;
+        }
+        QComboBox#ObjCombo {
+            background-color: #0B1120;
+            color: #F8FAFC;
+            border: 1px solid #334155;
+            border-radius: 8px;
+            padding: 7px 10px;
+            font-size: 12px;
+        }
+        QComboBox#ObjCombo::drop-down {
+            border: none;
+            width: 24px;
+        }
+        QComboBox#ObjCombo QAbstractItemView {
+            background-color: #1E293B;
+            color: #F8FAFC;
+            selection-background-color: #38BDF8;
+            selection-color: #0F172A;
+        }
+        QProgressBar {
+            background-color: #0B1120;
+            border: none;
+            border-radius: 5px;
+            height: 10px;
+        }
+        QProgressBar::chunk {
+            background-color: #38BDF8;
+            border-radius: 5px;
+        }
+        QPushButton {
+            border: none;
+            border-radius: 8px;
+            font-weight: bold;
+            padding: 10px 14px;
+            font-size: 13px;
+        }
+        QPushButton:hover {
+            opacity: 0.92;
+        }
+    """
 
     def __init__(
         self,
-        root: tk.Tk,
         comenzi_ui: queue.Queue,
         oprire_voce_event: threading.Event,
         inchide_app_event: threading.Event,
@@ -30,7 +246,7 @@ class HeribotGUI:
         mod_test_initial: bool = True,
         mic_activ_initial: bool = True,
     ):
-        self.root = root
+        super().__init__()
         self.comenzi_ui = comenzi_ui
         self.oprire_voce_event = oprire_voce_event
         self.inchide_app_event = inchide_app_event
@@ -40,474 +256,379 @@ class HeribotGUI:
 
         self.mod_test = mod_test_initial
         self.mic_activ = mic_activ_initial
-
-        # Stări posibile: INIT, CALIBRARE, ASCULTA, CAPTEAZA_VOCE, PROCESEAZA, VORBESTE, INTRERUPT, MUT
         self.stare_curenta = "INIT"
-        self.anim_phase = 0.0
-        self.nivel_audio = 0.0  # 0.0 -> 1.0 pentru vizualizarea vocii utilizatorului
+        self.nivel_audio = 0.0
+        self._blocare_semnal_combo = False
 
-        self.root.title("heribot — Ghid Muzeal AI")
-        self.root.geometry("980x680")
-        self.root.minsize(840, 580)
-        self.root.configure(bg=self.BG_MAIN)
+        # Configurare fereastră
+        self.setObjectName("MainWindow")
+        self.setWindowTitle("heribot — Ghid Muzeal AI")
+        self.resize(1020, 700)
+        self.setMinimumSize(860, 600)
+        self.setStyleSheet(self.STYLESHEET)
+
+        # Conectare punte thread-safe
+        self.bridge = _UIBridge()
+        self.bridge.sig_stare.connect(self._slot_seteaza_stare)
+        self.bridge.sig_log.connect(self._slot_adauga_log)
+        self.bridge.sig_obiectiv.connect(self._slot_actualizeaza_obiectiv)
+        self.bridge.sig_inchide.connect(self.close)
 
         self._construieste_interfata()
+        self._configureaza_scurtaturi()
 
-        self.root.bind("<space>", self._on_space_shortcut)
-        self.root.bind("<Right>", lambda e: self.comanda_urmatorul())
-        self.root.bind("<m>", self._on_mic_shortcut)
-        self.root.protocol("WM_DELETE_WINDOW", self._la_inchidere)
-
-        self._animeaza_avatar()
+        # Timer animație avatar (~22 FPS)
+        self.timer_animatie = QTimer(self)
+        self.timer_animatie.timeout.connect(
+            lambda: self.avatar.avanseaza_animatia(self.stare_curenta, self.nivel_audio)
+        )
+        self.timer_animatie.start(45)
 
     def _construieste_interfata(self):
+        root_layout = QVBoxLayout(self)
+        root_layout.setContentsMargins(0, 0, 0, 0)
+        root_layout.setSpacing(0)
+
         # === HEADER ===
-        header = tk.Frame(self.root, bg=self.BG_CARD, height=64, padx=20)
-        header.pack(fill=tk.X, side=tk.TOP)
-        header.pack_propagate(False)
+        header = QFrame()
+        header.setObjectName("HeaderBar")
+        header.setFixedHeight(64)
+        header_layout = QHBoxLayout(header)
+        header_layout.setContentsMargins(20, 0, 20, 0)
 
-        tk.Label(
-            header,
-            text="🤖 heribot",
-            font=("Segoe UI", 16, "bold"),
-            fg=self.TEXT_PRIMARY,
-            bg=self.BG_CARD,
-        ).pack(side=tk.LEFT)
+        lbl_titlu = QLabel("🤖 heribot")
+        lbl_titlu.setObjectName("TitleLabel")
+        header_layout.addWidget(lbl_titlu)
 
-        tk.Label(
-            header,
-            text="Ghid Patrimoniu Cultural — Bucovina",
-            font=("Segoe UI", 11),
-            fg=self.TEXT_MUTED,
-            bg=self.BG_CARD,
-        ).pack(side=tk.LEFT, padx=(12, 0))
+        lbl_sub = QLabel("Ghid Patrimoniu Cultural — Bucovina")
+        lbl_sub.setObjectName("SubtitleLabel")
+        lbl_sub.setContentsMargins(10, 0, 0, 0)
+        header_layout.addWidget(lbl_sub)
 
-        # Buton comutare Mod Test / Mod Real
-        self.btn_mod = tk.Button(
-            header,
-            text=self._text_buton_mod(),
-            font=("Segoe UI", 9, "bold"),
-            fg=self.BG_MAIN,
-            bg=self.ACCENT_AMBER if self.mod_test else self.ACCENT_GREEN,
-            activebackground=self.TEXT_PRIMARY,
-            relief=tk.FLAT,
-            padx=12,
-            pady=5,
-            cursor="hand2",
-            command=self._click_comuta_mod,
-        )
-        self.btn_mod.pack(side=tk.RIGHT, pady=14)
+        header_layout.addStretch()
 
-        # Buton Toggle Microfon în Header (accesibil instant)
-        self.btn_mic_header = tk.Button(
-            header,
-            text=self._text_buton_mic(),
-            font=("Segoe UI", 9, "bold"),
-            fg=self.BG_MAIN if self.mic_activ else self.TEXT_PRIMARY,
-            bg=self.ACCENT_GREEN if self.mic_activ else "#475569",
-            activebackground=self.TEXT_PRIMARY,
-            relief=tk.FLAT,
-            padx=12,
-            pady=5,
-            cursor="hand2",
-            command=self._click_toggle_mic,
-        )
-        self.btn_mic_header.pack(side=tk.RIGHT, pady=14, padx=(0, 10))
+        self.btn_mic_header = QPushButton()
+        self.btn_mic_header.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_mic_header.clicked.connect(self._click_toggle_mic)
+        header_layout.addWidget(self.btn_mic_header)
 
-        # === CORP PRINCIPAL ===
-        body = tk.Frame(self.root, bg=self.BG_MAIN, padx=20, pady=16)
-        body.pack(fill=tk.BOTH, expand=True)
+        self.btn_mod = QPushButton()
+        self.btn_mod.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_mod.clicked.connect(self._click_comuta_mod)
+        header_layout.addWidget(self.btn_mod)
+
+        root_layout.addWidget(header)
+
+        # === CORP PRINCIPAL (2 COLOANE) ===
+        body_widget = QWidget()
+        body_layout = QHBoxLayout(body_widget)
+        body_layout.setContentsMargins(20, 16, 20, 20)
+        body_layout.setSpacing(16)
 
         # --- COLOANA STÂNGĂ ---
-        left_col = tk.Frame(body, bg=self.BG_MAIN, width=320)
-        left_col.pack(side=tk.LEFT, fill=tk.Y, padx=(0, 16))
-        left_col.pack_propagate(False)
+        left_col = QVBoxLayout()
+        left_col.setSpacing(14)
 
-        avatar_card = tk.Frame(left_col, bg=self.BG_CARD, padx=16, pady=14)
-        avatar_card.pack(fill=tk.X)
+        # Card Avatar
+        avatar_card = QFrame()
+        avatar_card.setObjectName("Card")
+        avatar_card.setFixedWidth(304)
+        avatar_layout = QVBoxLayout(avatar_card)
+        avatar_layout.setContentsMargins(18, 16, 18, 16)
+        avatar_layout.setAlignment(Qt.AlignmentFlag.AlignCenter)
 
-        self.canvas_avatar = tk.Canvas(
-            avatar_card,
-            width=260,
-            height=180,
-            bg=self.BG_INPUT,
-            highlightthickness=3,
-            highlightbackground=self.ACCENT_BLUE,
-        )
-        self.canvas_avatar.pack()
+        self.avatar = AvatarWidget()
+        avatar_layout.addWidget(self.avatar, alignment=Qt.AlignmentFlag.AlignCenter)
 
-        # Badge Stare (mare și clar)
-        self.lbl_stare = tk.Label(
-            avatar_card,
-            text="⏳ INIȚIALIZARE...",
-            font=("Segoe UI", 11, "bold"),
-            fg=self.ACCENT_AMBER,
-            bg=self.BG_CARD,
-            pady=8,
-        )
-        self.lbl_stare.pack()
+        self.lbl_stare = QLabel("⏳ INIȚIALIZARE...")
+        self.lbl_stare.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.lbl_stare.setStyleSheet("font-size: 14px; font-weight: bold; color: #FBBF24; margin-top: 8px;")
+        avatar_layout.addWidget(self.lbl_stare)
 
-        # Sub-indicator pentru detecția vocii utilizatorului / mod chat
-        self.lbl_sub_stare = tk.Label(
-            avatar_card,
-            text="Pregătire sistem...",
-            font=("Segoe UI", 9),
-            fg=self.TEXT_MUTED,
-            bg=self.BG_CARD,
-        )
-        self.lbl_sub_stare.pack()
+        self.lbl_sub_stare = QLabel("Pregătire sistem...")
+        self.lbl_sub_stare.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.lbl_sub_stare.setWordWrap(True)
+        self.lbl_sub_stare.setStyleSheet("font-size: 12px; color: #94A3B8;")
+        avatar_layout.addWidget(self.lbl_sub_stare)
 
-        ctrl_card = tk.Frame(left_col, bg=self.BG_CARD, padx=16, pady=14)
-        ctrl_card.pack(fill=tk.BOTH, expand=True, pady=(14, 0))
+        left_col.addWidget(avatar_card)
 
-        tk.Label(
-            ctrl_card,
-            text="CONTROL RAPID",
-            font=("Segoe UI", 9, "bold"),
-            fg=self.TEXT_MUTED,
-            bg=self.BG_CARD,
-            anchor="w",
-        ).pack(fill=tk.X, pady=(0, 8))
+        # Card Control Rapid
+        ctrl_card = QFrame()
+        ctrl_card.setObjectName("Card")
+        ctrl_card.setFixedWidth(304)
+        ctrl_layout = QVBoxLayout(ctrl_card)
+        ctrl_layout.setContentsMargins(18, 16, 18, 16)
+        ctrl_layout.setSpacing(9)
 
-        self.btn_mic_ctrl = tk.Button(
-            ctrl_card,
-            text="🎤 MICROFON: ACTIV (M)",
-            font=("Segoe UI", 10, "bold"),
-            fg=self.BG_MAIN,
-            bg=self.ACCENT_GREEN,
-            relief=tk.FLAT,
-            pady=9,
-            cursor="hand2",
-            command=self._click_toggle_mic,
-        )
-        self.btn_mic_ctrl.pack(fill=tk.X, pady=(0, 8))
+        lbl_ctrl = QLabel("CONTROL RAPID")
+        lbl_ctrl.setObjectName("SectionHeader")
+        ctrl_layout.addWidget(lbl_ctrl)
 
-        tk.Button(
-            ctrl_card,
-            text="✋ STOP VOCE (Space)",
-            font=("Segoe UI", 10, "bold"),
-            fg=self.BG_MAIN,
-            bg=self.ACCENT_RED,
-            relief=tk.FLAT,
-            pady=9,
-            cursor="hand2",
-            command=self.comanda_stop,
-        ).pack(fill=tk.X, pady=(0, 8))
+        self.btn_mic_ctrl = QPushButton()
+        self.btn_mic_ctrl.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_mic_ctrl.clicked.connect(self._click_toggle_mic)
+        ctrl_layout.addWidget(self.btn_mic_ctrl)
 
-        tk.Button(
-            ctrl_card,
-            text="➡️ URMĂTORUL OBIECTIV (→)",
-            font=("Segoe UI", 10, "bold"),
-            fg=self.BG_MAIN,
-            bg=self.ACCENT_BLUE,
-            relief=tk.FLAT,
-            pady=9,
-            cursor="hand2",
-            command=self.comanda_urmatorul,
-        ).pack(fill=tk.X, pady=(0, 8))
+        self.btn_stop = QPushButton("✋ STOP VOCE (Space)")
+        self.btn_stop.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_stop.setStyleSheet("background-color: #F87171; color: #0F172A;")
+        self.btn_stop.clicked.connect(self.comanda_stop)
+        ctrl_layout.addWidget(self.btn_stop)
 
-        tk.Button(
-            ctrl_card,
-            text="🔁 REPETĂ PREZENTAREA",
-            font=("Segoe UI", 10, "bold"),
-            fg=self.TEXT_PRIMARY,
-            bg="#334155",
-            relief=tk.FLAT,
-            pady=8,
-            cursor="hand2",
-            command=self.comanda_repeta,
-        ).pack(fill=tk.X)
+        self.btn_next = QPushButton("➡️ URMĂTORUL OBIECTIV (→)")
+        self.btn_next.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_next.setStyleSheet("background-color: #38BDF8; color: #0F172A;")
+        self.btn_next.clicked.connect(self.comanda_urmatorul)
+        ctrl_layout.addWidget(self.btn_next)
+
+        self.btn_repeta = QPushButton("🔁 REPETĂ PREZENTAREA")
+        self.btn_repeta.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_repeta.setStyleSheet("background-color: #334155; color: #F8FAFC;")
+        self.btn_repeta.clicked.connect(self.comanda_repeta)
+        ctrl_layout.addWidget(self.btn_repeta)
+
+        lbl_goto = QLabel("MERGI DIRECT LA OBIECTIV:")
+        lbl_goto.setObjectName("SectionHeader")
+        lbl_goto.setContentsMargins(0, 6, 0, 0)
+        ctrl_layout.addWidget(lbl_goto)
+
+        self.combo_obj = QComboBox()
+        self.combo_obj.setObjectName("ObjCombo")
+        self.combo_obj.addItems([
+            "1. Bustul lui Ștefan cel Mare (Stânga)",
+            "2. Vitrină cu Ouă Încondeiate (Dreapta)",
+            "3. Vitrină cu Vase Ceramice Negre de Marginea (Stânga)",
+            "4. Scut cu Cap de Bour și Scoarță Tradițională (Dreapta)",
+            "5. Stâlp Sculptat cu Ramă de Frescă Voroneț (Stânga)",
+            "6. Vitrină cu Linguri de Lemn și Ulcioare Pictate (Dreapta)",
+        ])
+        self.combo_obj.currentIndexChanged.connect(self._on_select_obiectiv_combo)
+        ctrl_layout.addWidget(self.combo_obj)
+
+        ctrl_layout.addStretch()
+        left_col.addWidget(ctrl_card)
+
+        body_layout.addLayout(left_col)
 
         # --- COLOANA DREAPTĂ ---
-        right_col = tk.Frame(body, bg=self.BG_MAIN)
-        right_col.pack(side=tk.RIGHT, fill=tk.BOTH, expand=True)
+        right_col = QVBoxLayout()
+        right_col.setSpacing(14)
 
-        obj_card = tk.Frame(right_col, bg=self.BG_CARD, padx=18, pady=14)
-        obj_card.pack(fill=tk.X)
+        # Card Obiectiv Curent
+        obj_card = QFrame()
+        obj_card.setObjectName("Card")
+        obj_layout = QVBoxLayout(obj_card)
+        obj_layout.setContentsMargins(20, 16, 20, 16)
+        obj_layout.setSpacing(6)
 
-        top_obj_row = tk.Frame(obj_card, bg=self.BG_CARD)
-        top_obj_row.pack(fill=tk.X)
+        top_obj_row = QHBoxLayout()
+        self.lbl_pas = QLabel("OBIECTIV 1 / 6")
+        self.lbl_pas.setObjectName("ObjStepLabel")
+        top_obj_row.addWidget(self.lbl_pas)
 
-        self.lbl_pas = tk.Label(
-            top_obj_row,
-            text="OBIECTIV 1 / 4",
-            font=("Segoe UI", 9, "bold"),
-            fg=self.ACCENT_BLUE,
-            bg=self.BG_CARD,
-        )
-        self.lbl_pas.pack(side=tk.LEFT)
+        top_obj_row.addStretch()
 
-        self.progress = ttk.Progressbar(
-            top_obj_row, orient=tk.HORIZONTAL, length=160, mode="determinate"
-        )
-        self.progress.pack(side=tk.RIGHT)
+        self.progress = QProgressBar()
+        self.progress.setFixedWidth(180)
+        self.progress.setTextVisible(False)
+        top_obj_row.addWidget(self.progress)
+        obj_layout.addLayout(top_obj_row)
 
-        self.lbl_nume_obj = tk.Label(
-            obj_card,
-            text="",
-            font=("Segoe UI", 15, "bold"),
-            fg=self.TEXT_PRIMARY,
-            bg=self.BG_CARD,
-            anchor="w",
-            pady=4,
-        )
-        self.lbl_nume_obj.pack(fill=tk.X)
+        self.lbl_nume_obj = QLabel("")
+        self.lbl_nume_obj.setObjectName("ObjTitleLabel")
+        self.lbl_nume_obj.setWordWrap(True)
+        obj_layout.addWidget(self.lbl_nume_obj)
 
-        self.lbl_desc_obj = tk.Label(
-            obj_card,
-            text="",
-            font=("Segoe UI", 10),
-            fg=self.TEXT_MUTED,
-            bg=self.BG_CARD,
-            wraplength=560,
-            justify=tk.LEFT,
-            anchor="w",
-        )
-        self.lbl_desc_obj.pack(fill=tk.X)
+        self.lbl_desc_obj = QLabel("")
+        self.lbl_desc_obj.setObjectName("ObjDescLabel")
+        self.lbl_desc_obj.setWordWrap(True)
+        obj_layout.addWidget(self.lbl_desc_obj)
 
-        chat_card = tk.Frame(right_col, bg=self.BG_CARD, padx=16, pady=14)
-        chat_card.pack(fill=tk.BOTH, expand=True, pady=(14, 0))
+        right_col.addWidget(obj_card)
 
-        chat_header = tk.Frame(chat_card, bg=self.BG_CARD)
-        chat_header.pack(fill=tk.X, pady=(0, 8))
+        # Card Jurnal Conversație + Input Chat
+        chat_card = QFrame()
+        chat_card.setObjectName("Card")
+        chat_card.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
+        chat_layout = QVBoxLayout(chat_card)
+        chat_layout.setContentsMargins(18, 16, 18, 16)
+        chat_layout.setSpacing(10)
 
-        tk.Label(
-            chat_header,
-            text="JURNAL CONVERSAȚIE LIVE",
-            font=("Segoe UI", 9, "bold"),
-            fg=self.TEXT_MUTED,
-            bg=self.BG_CARD,
-        ).pack(side=tk.LEFT)
+        chat_header = QHBoxLayout()
+        lbl_jurnal = QLabel("JURNAL CONVERSAȚIE LIVE")
+        lbl_jurnal.setObjectName("SectionHeader")
+        chat_header.addWidget(lbl_jurnal)
 
-        self.lbl_mod_input = tk.Label(
-            chat_header,
-            text="Mod: Voce + Chat",
-            font=("Segoe UI", 9, "bold"),
-            fg=self.ACCENT_GREEN,
-            bg=self.BG_CARD,
-        )
-        self.lbl_mod_input.pack(side=tk.RIGHT)
+        chat_header.addStretch()
 
-        text_frame = tk.Frame(chat_card, bg=self.BG_INPUT)
-        text_frame.pack(fill=tk.BOTH, expand=True)
+        self.lbl_mod_input = QLabel("Mod: Voce + Chat")
+        self.lbl_mod_input.setStyleSheet("font-size: 12px; font-weight: bold; color: #34D399;")
+        chat_header.addWidget(self.lbl_mod_input)
+        chat_layout.addLayout(chat_header)
 
-        scrollbar = tk.Scrollbar(text_frame)
-        scrollbar.pack(side=tk.RIGHT, fill=tk.Y)
+        self.txt_chat = QTextEdit()
+        self.txt_chat.setObjectName("ChatLog")
+        self.txt_chat.setReadOnly(True)
+        chat_layout.addWidget(self.txt_chat)
 
-        self.txt_chat = tk.Text(
-            text_frame,
-            bg=self.BG_INPUT,
-            fg=self.TEXT_PRIMARY,
-            font=("Segoe UI", 10),
-            wrap=tk.WORD,
-            relief=tk.FLAT,
-            padx=12,
-            pady=10,
-            state=tk.DISABLED,
-            yscrollcommand=scrollbar.set,
-        )
-        self.txt_chat.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
-        scrollbar.config(command=self.txt_chat.yview)
+        input_row = QHBoxLayout()
+        input_row.setSpacing(10)
 
-        self.txt_chat.tag_config("ghid", foreground=self.ACCENT_BLUE, font=("Segoe UI", 10, "bold"))
-        self.txt_chat.tag_config("user", foreground=self.ACCENT_GREEN, font=("Segoe UI", 10, "bold"))
-        self.txt_chat.tag_config("sys", foreground=self.ACCENT_AMBER, font=("Segoe UI", 9, "italic"))
+        self.entry_intrebare = QLineEdit()
+        self.entry_intrebare.setObjectName("ChatInput")
+        self.entry_intrebare.setPlaceholderText("Scrie o întrebare sau o comandă (ex. 'Hai la Voroneț')...")
+        self.entry_intrebare.returnPressed.connect(self.trimite_intrebare_scrisa)
+        input_row.addWidget(self.entry_intrebare)
 
-        input_frame = tk.Frame(chat_card, bg=self.BG_CARD, pady=10)
-        input_frame.pack(fill=tk.X, side=tk.BOTTOM)
+        btn_send = QPushButton("Trimite")
+        btn_send.setCursor(Qt.CursorShape.PointingHandCursor)
+        btn_send.setStyleSheet("background-color: #34D399; color: #0F172A; padding: 10px 20px;")
+        btn_send.clicked.connect(self.trimite_intrebare_scrisa)
+        input_row.addWidget(btn_send)
 
-        self.entry_intrebare = tk.Entry(
-            input_frame,
-            bg=self.BG_INPUT,
-            fg=self.TEXT_PRIMARY,
-            insertbackground=self.TEXT_PRIMARY,
-            font=("Segoe UI", 11),
-            relief=tk.FLAT,
-            highlightthickness=1,
-            highlightbackground="#334155",
-            highlightcolor=self.ACCENT_GREEN,
-        )
-        self.entry_intrebare.pack(side=tk.LEFT, fill=tk.X, expand=True, ipady=8, padx=(0, 10))
-        self.entry_intrebare.bind("<Return>", lambda e: self.trimite_intrebare_scrisa())
+        chat_layout.addLayout(input_row)
+        right_col.addWidget(chat_card)
 
-        tk.Button(
-            input_frame,
-            text="Trimite",
-            font=("Segoe UI", 10, "bold"),
-            fg=self.BG_MAIN,
-            bg=self.ACCENT_GREEN,
-            relief=tk.FLAT,
-            padx=16,
-            pady=6,
-            cursor="hand2",
-            command=self.trimite_intrebare_scrisa,
-        ).pack(side=tk.RIGHT)
+        body_layout.addLayout(right_col)
+        root_layout.addWidget(body_widget)
 
-    def _animeaza_avatar(self):
-        if self.inchide_app_event.is_set():
-            return
+        self._actualizeaza_stil_butoane_mod()
+        self._actualizeaza_stil_butoane_mic()
 
-        c = self.canvas_avatar
-        c.delete("all")
-        self.anim_phase += 0.28
+    def _configureaza_scurtaturi(self):
+        sc_stop = QShortcut(QKeySequence(Qt.Key.Key_Space), self)
+        sc_stop.activated.connect(self._on_space_shortcut)
 
-        culori = {
-            "INIT": self.ACCENT_AMBER,
-            "CALIBRARE": self.ACCENT_AMBER,
-            "ASCULTA": self.ACCENT_GREEN,
-            "CAPTEAZA_VOCE": self.ACCENT_LIME,
-            "PROCESEAZA": self.ACCENT_AMBER,
-            "VORBESTE": self.ACCENT_BLUE,
-            "INTRERUPT": self.ACCENT_RED,
-            "MUT": self.ACCENT_MUTED,
-        }
-        culoare = culori.get(self.stare_curenta, self.ACCENT_BLUE)
-        c.configure(highlightbackground=culoare)
+        sc_next = QShortcut(QKeySequence(Qt.Key.Key_Right), self)
+        sc_next.activated.connect(self._on_right_shortcut)
 
-        # Clipire periodică
-        clipeste = (int(self.anim_phase * 10) % 45) == 0
-        inaltime_ochi = 4 if clipeste else (36 if self.stare_curenta == "CAPTEAZA_VOCE" else 30)
+        sc_mic = QShortcut(QKeySequence(Qt.Key.Key_M), self)
+        sc_mic.activated.connect(self._on_mic_shortcut)
 
-        # Ochi stâng & drept (mai mari/atenți când captează vocea utilizatorului)
-        c.create_oval(68, 60 - inaltime_ochi // 2, 104, 60 + inaltime_ochi // 2, fill=culoare, outline="")
-        c.create_oval(156, 60 - inaltime_ochi // 2, 192, 60 + inaltime_ochi // 2, fill=culoare, outline="")
-
-        # Gură / Vizualizator audio
-        if self.stare_curenta == "VORBESTE":
-            for i in range(-3, 4):
-                x = 130 + i * 14
-                amp = 8 + abs(math.sin(self.anim_phase + i * 0.8)) * 22
-                c.create_line(x, 128 - amp, x, 128 + amp, fill=culoare, width=5, capstyle=tk.ROUND)
-
-        elif self.stare_curenta == "CAPTEAZA_VOCE":
-            # Bare reactive la vocea utilizatorului (arată clar că te aude acum!)
-            nivel = max(0.35, self.nivel_audio)
-            for i in range(-4, 5):
-                x = 130 + i * 13
-                factor = 1.0 - (abs(i) * 0.14)
-                amp = (10 + abs(math.sin(self.anim_phase * 1.4 + i * 0.7)) * 24) * nivel * factor
-                c.create_line(x, 128 - amp, x, 128 + amp, fill=culoare, width=5, capstyle=tk.ROUND)
-
-        elif self.stare_curenta == "ASCULTA":
-            # Cercuri concentrice pulsând (radar de ascultare activ)
-            r1 = 10 + math.sin(self.anim_phase * 0.7) * 4
-            r2 = 18 + math.sin(self.anim_phase * 0.7) * 5
-            c.create_oval(130 - r1, 128 - r1, 130 + r1, 128 + r1, fill=culoare, outline="")
-            c.create_oval(130 - r2, 128 - r2, 130 + r2, 128 + r2, outline=culoare, width=2)
-
-        elif self.stare_curenta == "PROCESEAZA":
-            for i in range(-1, 2):
-                dy = math.sin(self.anim_phase + i) * 6
-                c.create_oval(126 + i * 20, 124 + dy, 134 + i * 20, 132 + dy, fill=culoare, outline="")
-
-        elif self.stare_curenta == "MUT":
-            # Linie dreaptă + simbol mic de microfon oprit
-            c.create_line(102, 128, 158, 128, fill=culoare, width=4, capstyle=tk.ROUND)
-            c.create_text(130, 156, text="DOAR CHAT", fill=culoare, font=("Segoe UI", 8, "bold"))
-
-        else:
-            c.create_arc(100, 110, 160, 140, start=190, extent=160, style=tk.ARC, outline=culoare, width=3)
-
-        self.root.after(45, self._animeaza_avatar)
-
+    # --------------------------------------------------------------------------
+    # API PUBLIC THREAD-SAFE (APELAT DIN WORKER-UL PRINCIPAL)
+    # --------------------------------------------------------------------------
     def seteaza_stare(self, stare: str, text_afisat: str, sub_text: str = "", nivel: float = 0.0):
         self.stare_curenta = stare
         self.nivel_audio = nivel
-        culori = {
-            "INIT": self.ACCENT_AMBER,
-            "CALIBRARE": self.ACCENT_AMBER,
-            "ASCULTA": self.ACCENT_GREEN,
-            "CAPTEAZA_VOCE": self.ACCENT_LIME,
-            "PROCESEAZA": self.ACCENT_AMBER,
-            "VORBESTE": self.ACCENT_BLUE,
-            "INTRERUPT": self.ACCENT_RED,
-            "MUT": self.ACCENT_MUTED,
-        }
-
-        def _update():
-            self.lbl_stare.config(text=text_afisat, fg=culori.get(stare, self.TEXT_PRIMARY))
-            if sub_text:
-                self.lbl_sub_stare.config(text=sub_text)
-
-        self.root.after(0, _update)
+        self.bridge.sig_stare.emit(stare, text_afisat, sub_text, nivel)
 
     def adauga_log(self, expeditor: str, mesaj: str, tag: str = "sys"):
-        def _insert():
-            self.txt_chat.config(state=tk.NORMAL)
-            if tag == "sys":
-                self.txt_chat.insert(tk.END, f"• {mesaj}\n\n", "sys")
-            else:
-                self.txt_chat.insert(tk.END, f"{expeditor}: ", tag)
-                self.txt_chat.insert(tk.END, f"{mesaj}\n\n")
-            self.txt_chat.see(tk.END)
-            self.txt_chat.config(state=tk.DISABLED)
-
-        self.root.after(0, _insert)
+        self.bridge.sig_log.emit(expeditor, mesaj, tag)
 
     def actualizeaza_obiectiv(self, obiectiv: dict, index: int, total: int):
-        def _update():
-            parte = obiectiv.get("parte", "").upper()
-            sageata = "⬅️" if parte == "STÂNGA" else "➡️"
-            self.lbl_pas.config(text=f"OBIECTIV {index + 1} / {total}   •   {sageata} PARTEA {parte}")
-            self.progress["value"] = ((index + 1) / total) * 100
-            self.lbl_nume_obj.config(text=obiectiv["nume"])
-            self.lbl_desc_obj.config(text=obiectiv["introducere"])
+        self.bridge.sig_obiectiv.emit(obiectiv, index, total)
 
-        self.root.after(0, _update)
+    def inchide_din_cod(self):
+        QTimer.singleShot(500, self.bridge.sig_inchide.emit)
 
-    def _text_buton_mod(self) -> str:
-        return "🧪 MOD TEST (Local)" if self.mod_test else "✨ MOD GEMINI (Live)"
+    # --------------------------------------------------------------------------
+    # SLOTS QT (RULATE PE FIRUL PRINCIPAL UI)
+    # --------------------------------------------------------------------------
+    def _slot_seteaza_stare(self, stare: str, text_afisat: str, sub_text: str, nivel: float):
+        culoare = AvatarWidget.CULORI.get(stare, "#F8FAFC")
+        self.lbl_stare.setText(text_afisat)
+        self.lbl_stare.setStyleSheet(f"font-size: 14px; font-weight: bold; color: {culoare}; margin-top: 8px;")
+        if sub_text:
+            self.lbl_sub_stare.setText(sub_text)
 
-    def _text_buton_mic(self) -> str:
-        return "🎤 Microfon: PORNIT" if self.mic_activ else "🔇 Microfon: OPRIT (Doar Chat)"
+    def _slot_adauga_log(self, expeditor: str, mesaj: str, tag: str):
+        mesaj_html = (
+            mesaj.replace("&", "&amp;")
+            .replace("<", "&lt;")
+            .replace(">", "&gt;")
+            .replace("\n", "<br>")
+        )
+        if tag == "sys":
+            html = f'<p style="color:#FBBF24; font-style:italic; margin:4px 0 10px 0;">• {mesaj_html}</p>'
+        elif tag == "ghid":
+            html = (
+                f'<p style="margin:4px 0 10px 0;">'
+                f'<b style="color:#38BDF8;">{expeditor}:</b> '
+                f'<span style="color:#F8FAFC;">{mesaj_html}</span></p>'
+            )
+        else:
+            html = (
+                f'<p style="margin:4px 0 10px 0;">'
+                f'<b style="color:#34D399;">{expeditor}:</b> '
+                f'<span style="color:#F8FAFC;">{mesaj_html}</span></p>'
+            )
+
+        self.txt_chat.append(html)
+        scrollbar = self.txt_chat.verticalScrollBar()
+        scrollbar.setValue(scrollbar.maximum())
+
+    def _slot_actualizeaza_obiectiv(self, obiectiv: dict, index: int, total: int):
+        parte = obiectiv.get("parte", "").upper()
+        sageata = "⬅️" if parte == "STÂNGA" else "➡️"
+        self.lbl_pas.setText(f"OBIECTIV {index + 1} / {total}   •   {sageata} PARTEA {parte}")
+        self.progress.setMaximum(total)
+        self.progress.setValue(index + 1)
+        self.lbl_nume_obj.setText(obiectiv["nume"])
+        self.lbl_desc_obj.setText(obiectiv["introducere"])
+
+        self._blocare_semnal_combo = True
+        if 0 <= index < self.combo_obj.count():
+            self.combo_obj.setCurrentIndex(index)
+        self._blocare_semnal_combo = False
+
+    # --------------------------------------------------------------------------
+    # ACȚIUNI UTILIZATOR & SCURTĂTURI
+    # --------------------------------------------------------------------------
+    def _actualizeaza_stil_butoane_mod(self):
+        if self.mod_test:
+            self.btn_mod.setText("🧪 MOD TEST (Local)")
+            self.btn_mod.setStyleSheet("background-color: #FBBF24; color: #0F172A; padding: 7px 14px;")
+        else:
+            self.btn_mod.setText("✨ MOD AI (Mistral / Gemini)")
+            self.btn_mod.setStyleSheet("background-color: #34D399; color: #0F172A; padding: 7px 14px;")
 
     def _actualizeaza_stil_butoane_mic(self):
         if self.mic_activ:
-            self.btn_mic_header.config(
-                text="🎤 Microfon: PORNIT",
-                fg=self.BG_MAIN,
-                bg=self.ACCENT_GREEN,
-            )
-            self.btn_mic_ctrl.config(
-                text="🎤 MICROFON: ACTIV (M)",
-                fg=self.BG_MAIN,
-                bg=self.ACCENT_GREEN,
-            )
-            self.lbl_mod_input.config(text="Mod: Voce + Chat", fg=self.ACCENT_GREEN)
+            self.btn_mic_header.setText("🎤 Microfon: PORNIT")
+            self.btn_mic_header.setStyleSheet("background-color: #34D399; color: #0F172A; padding: 7px 14px;")
+            self.btn_mic_ctrl.setText("🎤 MICROFON: ACTIV (M)")
+            self.btn_mic_ctrl.setStyleSheet("background-color: #34D399; color: #0F172A;")
+            self.lbl_mod_input.setText("Mod: Voce + Chat")
+            self.lbl_mod_input.setStyleSheet("font-size: 12px; font-weight: bold; color: #34D399;")
         else:
-            self.btn_mic_header.config(
-                text="🔇 Microfon: OPRIT (Doar Chat)",
-                fg=self.TEXT_PRIMARY,
-                bg="#475569",
-            )
-            self.btn_mic_ctrl.config(
-                text="🔇 MICROFON: OPRIT (M)",
-                fg=self.TEXT_PRIMARY,
-                bg="#475569",
-            )
-            self.lbl_mod_input.config(text="Mod: Exclusiv Chat", fg=self.ACCENT_AMBER)
+            self.btn_mic_header.setText("🔇 Microfon: OPRIT (Doar Chat)")
+            self.btn_mic_header.setStyleSheet("background-color: #475569; color: #F8FAFC; padding: 7px 14px;")
+            self.btn_mic_ctrl.setText("🔇 MICROFON: OPRIT (M)")
+            self.btn_mic_ctrl.setStyleSheet("background-color: #475569; color: #F8FAFC;")
+            self.lbl_mod_input.setText("Mod: Exclusiv Chat")
+            self.lbl_mod_input.setStyleSheet("font-size: 12px; font-weight: bold; color: #FBBF24;")
 
     def _click_comuta_mod(self):
         self.mod_test = self.on_comuta_mod()
-        self.btn_mod.config(
-            text=self._text_buton_mod(),
-            bg=self.ACCENT_AMBER if self.mod_test else self.ACCENT_GREEN,
-        )
+        self._actualizeaza_stil_butoane_mod()
 
     def _click_toggle_mic(self):
         self.mic_activ = self.on_toggle_mic()
         self._actualizeaza_stil_butoane_mic()
         if not self.mic_activ:
-            # Mutăm focusul pe caseta de chat ca să poți tasta imediat
-            self.entry_intrebare.focus_set()
+            self.entry_intrebare.setFocus()
 
-    def _on_space_shortcut(self, event):
-        if self.root.focus_get() != self.entry_intrebare:
+    def _on_space_shortcut(self):
+        if not self.entry_intrebare.hasFocus():
             self.comanda_stop()
 
-    def _on_mic_shortcut(self, event):
-        if self.root.focus_get() != self.entry_intrebare:
+    def _on_right_shortcut(self):
+        if not self.entry_intrebare.hasFocus():
+            self.comanda_urmatorul()
+
+    def _on_mic_shortcut(self):
+        if not self.entry_intrebare.hasFocus():
             self._click_toggle_mic()
+
+    def _on_select_obiectiv_combo(self, idx: int):
+        if self._blocare_semnal_combo:
+            return
+        obj_id = idx + 1
+        self.oprire_voce_event.set()
+        self.on_opreste_audio()
+        self.comenzi_ui.put(("GOTO", str(obj_id)))
 
     def comanda_stop(self):
         self.oprire_voce_event.set()
@@ -526,19 +647,17 @@ class HeribotGUI:
         self.comenzi_ui.put(("REPEAT", ""))
 
     def trimite_intrebare_scrisa(self):
-        text = self.entry_intrebare.get().strip()
+        text = self.entry_intrebare.text().strip()
         if not text:
             return
-        self.entry_intrebare.delete(0, tk.END)
+        self.entry_intrebare.clear()
         self.oprire_voce_event.set()
         self.on_opreste_audio()
         self.comenzi_ui.put(("TEXT_QUERY", text))
 
-    def inchide_din_cod(self):
-        self.root.after(500, self._la_inchidere)
-
-    def _la_inchidere(self):
+    def closeEvent(self, event):
         self.inchide_app_event.set()
         self.oprire_voce_event.set()
         self.on_opreste_audio()
-        self.root.destroy()
+        self.timer_animatie.stop()
+        event.accept()

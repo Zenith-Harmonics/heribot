@@ -4,24 +4,28 @@ import time
 import queue
 import struct
 import threading
+import re
 import tkinter as tk
+from typing import Iterable
 import speech_recognition as sr
+import sys
+from PySide6.QtWidgets import QApplication
 
 from config import (
     MOD_TEST_INITIAL,
-    API_KEY,
+    MISTRAL_API_KEY,
+    GEMINI_API_KEY,
     CUVINTE_INTRERUPERE,
     COMENZI_NEXT,
     COMENZI_STOP_TUR,
 )
 from obiective import ManagerTraseu
 from ai_client import AssistantAI
-from audio_engine import MotorVocal
+from audio_engine import MotorVocal, TOATE_REPLICILE_CONECTOR
 from gui import HeribotGUI
 
 
 def calculeaza_rms(raw_bytes: bytes) -> float:
-    """Calculează energia (RMS) a unui buffer audio PCM 16-bit fără dependințe externe."""
     count = len(raw_bytes) // 2
     if count == 0:
         return 0.0
@@ -31,22 +35,20 @@ def calculeaza_rms(raw_bytes: bytes) -> float:
 
 
 class HeribotController:
-    def __init__(self, root: tk.Tk):
+    def __init__(self):
         self.traseu = ManagerTraseu()
         self.motor_vocal = MotorVocal()
-        self.ai = AssistantAI(self.traseu.obtine_curent, MOD_TEST_INITIAL)
+        self.ai = AssistantAI(self.traseu, MOD_TEST_INITIAL)
 
         self.comenzi_ui: queue.Queue[tuple[str, str]] = queue.Queue()
         self.oprire_voce_event = threading.Event()
         self.inchide_app_event = threading.Event()
 
-        # Controlează dacă microfonul este activ (True) sau dacă folosim doar chat-ul (False)
         self.mic_activ_event = threading.Event()
         self.mic_activ_event.set()
         self.necesita_recalibrare = False
 
         self.gui = HeribotGUI(
-            root=root,
             comenzi_ui=self.comenzi_ui,
             oprire_voce_event=self.oprire_voce_event,
             inchide_app_event=self.inchide_app_event,
@@ -66,17 +68,23 @@ class HeribotController:
         threading.Thread(target=self._worker_principal, daemon=True).start()
 
     def _comuta_mod_ai(self) -> bool:
-        if not API_KEY and self.ai.mod_test:
+        if not self.ai.are_chei_api and self.ai.mod_test:
             self.gui.adauga_log(
                 "Sistem",
-                "Nu există GEMINI_API_KEY setată în mediu. Rămân în Mod Test.",
+                "Nu există MISTRAL_API_KEY sau GEMINI_API_KEY setată în mediu. Rămân în Mod Test.",
                 "sys",
             )
             return True
 
         nou_mod_test = not self.ai.mod_test
         self.ai.configureaza(nou_mod_test)
-        mod_txt = "Mod Test (Local)" if self.ai.mod_test else "Mod Gemini API (Live)"
+        if self.ai.mod_test:
+            mod_txt = "Mod Test (Local)"
+        elif MISTRAL_API_KEY:
+            mod_txt = "Mod AI Live (Mistral Principal + Gemini Rezervă)"
+        else:
+            mod_txt = "Mod AI Live (Gemini)"
+
         self.gui.adauga_log("Sistem", f"Comutat pe: {mod_txt}", "sys")
         return self.ai.mod_test
 
@@ -106,15 +114,16 @@ class HeribotController:
 
     def _preincarca_replici_fixe(self):
         self.gui.seteaza_stare("INIT", "⚡ PRE-ÎNCĂRCARE VOCE...", "Pregătire replici în RAM/disc")
-        self.gui.adauga_log("Sistem", "Pre-încarc replicile fixe în RAM/disc...", "sys")
+        self.gui.adauga_log("Sistem", "Pre-încarc replicile fixe și conectorii în RAM...", "sys")
 
         replici = [
-            "Te ascult!",
-            "Spune, te ascult!",
-            "Pentru a pune întrebări sau a adăuga ceva, spuneți stop sau întrebare.",
-            "Am ajuns la finalul turului nostru prin patrimoniul Bucovinei! Vă mulțumesc pentru vizită!",
-            "Vă mulțumesc pentru vizită! O zi frumoasă!",
-        ]
+                      "Te ascult!",
+                      "Spune, te ascult!",
+                      "Pentru a pune întrebări, spuneți stop sau întrebare.",
+                      "Am ajuns la finalul turului nostru prin patrimoniul Bucovinei! Vă mulțumesc pentru vizită!",
+                      "Vă mulțumesc pentru vizită! O zi frumoasă!",
+        ] + TOATE_REPLICILE_CONECTOR
+
         for obj in self.traseu.obiective:
             replici.extend(self.motor_vocal.imparte_in_propozitii(obj["introducere"]))
 
@@ -133,7 +142,7 @@ class HeribotController:
                 break
             audio_fp = self.motor_vocal.obtine_audio(prop)
             if audio_fp is None:
-                time.sleep(max(1.2, len(prop) * 0.04))
+                time.sleep(max(1.0, len(prop) * 0.035))
                 continue
 
             self.motor_vocal.reda_buffer(audio_fp)
@@ -141,88 +150,135 @@ class HeribotController:
                 if self.oprire_voce_event.is_set() or self.inchide_app_event.is_set():
                     self.motor_vocal.opreste()
                     break
-                time.sleep(0.05)
+                time.sleep(0.03)
 
-    def _vorbeste_cu_intrerupere(
-        self, text: str, recognizer: sr.Recognizer, source: sr.Microphone | None
+    def _verifica_barge_in_rapid(
+        self, recognizer: sr.Recognizer, source: sr.Microphone
+    ) -> bool:
+        """
+        Monitorizează energia audio în timp ce robotul vorbește.
+        Dacă cineva vorbește tare peste robot (~0.25s continuu), îl oprește instantaneu.
+        """
+        prag_barge_in = recognizer.energy_threshold * 1.45
+        secunde_per_chunk = source.CHUNK / float(source.SAMPLE_RATE)
+        timp_peste_prag = 0.0
+
+        while self.motor_vocal.este_activ():
+            if self.oprire_voce_event.is_set() or self.inchide_app_event.is_set():
+                self.motor_vocal.opreste()
+                return True
+
+            if not self.mic_activ_event.is_set():
+                time.sleep(0.03)
+                continue
+
+            try:
+                buffer = source.stream.read(source.CHUNK)
+                energia = calculeaza_rms(buffer)
+                if energia > prag_barge_in:
+                    timp_peste_prag += secunde_per_chunk
+                    if timp_peste_prag >= 0.25:
+                        self.motor_vocal.opreste()
+                        self.oprire_voce_event.set()
+                        self.gui.seteaza_stare(
+                            "INTRERUPT", "✋ ÎNTRERUPT DE VIZITATOR", "Te ascult..."
+                        )
+                        self.gui.adauga_log("Sistem", "Ghid întrerupt de vizitator.", "sys")
+                        return True
+                else:
+                    timp_peste_prag = max(0.0, timp_peste_prag - secunde_per_chunk * 0.5)
+            except Exception:
+                time.sleep(0.03)
+
+        return False
+
+    def _vorbeste_din_stream(
+        self,
+        propozitii_iter: Iterable[str],
+        recognizer: sr.Recognizer,
+        source: sr.Microphone | None,
+        foloseste_conector: bool = False,
+        stare_navigare: dict | None = None,
     ) -> bool:
         sub = (
-            "Spune 'Stop' sau scrie în chat"
+            "Vorbește peste mine sau apasă Stop pentru a mă întrerupe"
             if self.mic_activ_event.is_set()
             else "Microfon oprit — folosește chat-ul sau butonul Stop"
         )
         self.gui.seteaza_stare("VORBESTE", "🔊 heribot VORBEȘTE", sub)
-        self.gui.adauga_log("heribot", text, "ghid")
         self.oprire_voce_event.clear()
 
-        propozitii = self.motor_vocal.imparte_in_propozitii(text)
-        audio_queue: queue.Queue[io.BytesIO | str | None] = queue.Queue()
+        audio_queue: queue.Queue[tuple[str, io.BytesIO | None] | None] = queue.Queue()
+        prima_propozitie_gata = threading.Event()
 
-        def producator_audio():
+        def producator_streaming():
             try:
-                for prop in propozitii:
+                for prop in propozitii_iter:
                     if self.oprire_voce_event.is_set() or self.inchide_app_event.is_set():
                         break
                     audio_fp = self.motor_vocal.obtine_audio(prop)
-                    audio_queue.put(audio_fp if audio_fp is not None else prop)
+                    audio_queue.put((prop, audio_fp))
+                    prima_propozitie_gata.set()
             except Exception as e:
-                print(f"⚠️ Eroare neașteptată în producator_audio: {e}")
+                print(f"⚠️ Eroare în producator_streaming: {e}")
             finally:
+                if stare_navigare and "intentie_gata" in stare_navigare:
+                    stare_navigare["intentie_gata"].set()
+                prima_propozitie_gata.set()
                 audio_queue.put(None)
 
-        threading.Thread(target=producator_audio, daemon=True).start()
+        threading.Thread(target=producator_streaming, daemon=True).start()
+
+        if foloseste_conector and stare_navigare is not None:
+            stare_navigare["intentie_gata"].wait(timeout=1.1)
+            intentie_reala = stare_navigare.get("intentie", "ANS")
+
+            # Redăm conectorul calibrat pe intenția REALĂ (ex. dacă e NAV, spune sigur "pornim imediat!")
+            if intentie_reala == "NAV" or not prima_propozitie_gata.is_set():
+                if not self.oprire_voce_event.is_set() and not self.inchide_app_event.is_set():
+                    txt_conn, buf_conn = self.motor_vocal.obtine_conector_dupa_intentie(intentie_reala)
+                    if buf_conn is not None:
+                        self.gui.adauga_log("heribot", txt_conn, "ghid")
+                        self.motor_vocal.reda_buffer(buf_conn)
+                        if source is not None and self.mic_activ_event.is_set():
+                            if self._verifica_barge_in_rapid(recognizer, source):
+                                return True
+                        else:
+                            while self.motor_vocal.este_activ():
+                                if self.oprire_voce_event.is_set() or self.inchide_app_event.is_set():
+                                    self.motor_vocal.opreste()
+                                    return True
+                                time.sleep(0.03)
 
         while not self.inchide_app_event.is_set():
             item = audio_queue.get()
             if item is None or self.oprire_voce_event.is_set():
                 break
 
-            if isinstance(item, str):
-                time.sleep(max(1.2, len(item) * 0.04))
+            prop_text, audio_fp = item
+            self.gui.adauga_log("heribot", prop_text, "ghid")
+
+            if audio_fp is None:
+                time.sleep(max(1.0, len(prop_text) * 0.035))
                 continue
 
-            self.motor_vocal.reda_buffer(item)
+            self.motor_vocal.reda_buffer(audio_fp)
 
-            while self.motor_vocal.este_activ():
-                if self.oprire_voce_event.is_set() or self.inchide_app_event.is_set():
-                    self.motor_vocal.opreste()
+            if source is not None and self.mic_activ_event.is_set():
+                if self._verifica_barge_in_rapid(recognizer, source):
                     return True
-
-                # Dacă microfonul e oprit, nu ascultăm barge-in vocal, doar așteptăm redarea
-                if not self.mic_activ_event.is_set() or source is None:
-                    time.sleep(0.05)
-                    continue
-
-                try:
-                    audio_scurt = recognizer.listen(source, timeout=0.35, phrase_time_limit=1.2)
-                    if not self.motor_vocal.este_activ() or self.oprire_voce_event.is_set():
-                        break
-
-                    comanda = recognizer.recognize_google(audio_scurt, language="ro-RO").lower()
-                    if any(cuv in comanda for cuv in CUVINTE_INTRERUPERE):
+            else:
+                while self.motor_vocal.este_activ():
+                    if self.oprire_voce_event.is_set() or self.inchide_app_event.is_set():
                         self.motor_vocal.opreste()
-                        self.oprire_voce_event.set()
-                        self.gui.seteaza_stare(
-                            "INTRERUPT", "✋ ÎNTRERUPT DE VIZITATOR", "Pregătesc ascultarea..."
-                        )
-                        self.gui.adauga_log("Sistem", "Ghid întrerupt vocal de vizitator.", "sys")
                         return True
-                except (sr.WaitTimeoutError, sr.UnknownValueError):
-                    continue
-                except sr.RequestError:
-                    time.sleep(0.05)
+                    time.sleep(0.03)
 
         return self.oprire_voce_event.is_set()
 
     def _asculta_fraza_cu_indicator_clar(
         self, recognizer: sr.Recognizer, source: sr.Microphone
     ) -> sr.AudioData | None:
-        """
-        Monitorizează nivelul audio din microfon:
-        - Sub prag -> Stare ASCULTA (așteaptă vocea)
-        - Peste prag -> Stare CAPTEAZA_VOCE (utilizatorul vorbește activ și este înregistrat)
-        Returnează AudioData când utilizatorul termină de vorbit sau None dacă s-a oprit microfonul / a apărut o comandă UI.
-        """
         prag = recognizer.energy_threshold
         frames: list[bytes] = []
         vorbeste_acum = False
@@ -230,8 +286,8 @@ class HeribotController:
         timp_start_vorbire = 0.0
 
         secunde_per_chunk = source.CHUNK / float(source.SAMPLE_RATE)
-        pauza_maxima = recognizer.pause_threshold
-        durata_maxima_fraza = 15.0
+        pauza_maxima = recognizer.pause_threshold  # 0.55s pentru răspuns rapid
+        durata_maxima_fraza = 12.0
 
         self.gui.seteaza_stare(
             "ASCULTA",
@@ -250,7 +306,6 @@ class HeribotController:
             nivel_norm = min(1.0, energia / max(1.0, prag * 2.5))
 
             if not vorbeste_acum:
-                # Păstrăm un mic buffer pre-roll (~0.3s) ca să nu tăiem prima silabă
                 frames.append(buffer)
                 max_preroll = int(0.35 / secunde_per_chunk)
                 if len(frames) > max_preroll:
@@ -277,13 +332,25 @@ class HeribotController:
 
                 durata_curenta = time.time() - timp_start_vorbire
                 if timp_liniste >= pauza_maxima or durata_curenta >= durata_maxima_fraza:
+                    # Ignoră pocniturile foarte scurte (<0.25s) care nu sunt cuvinte
+                    if durata_curenta < 0.25:
+                        vorbeste_acum = False
+                        frames.clear()
+                        self.gui.seteaza_stare(
+                            "ASCULTA",
+                            "🎤 MICROFON ACTIV — TE ASCULT",
+                            "Vorbește clar sau scrie în chat",
+                            nivel=0.0,
+                        )
+                        continue
+
                     raw_data = b"".join(frames)
                     return sr.AudioData(raw_data, source.SAMPLE_RATE, source.SAMPLE_WIDTH)
 
         return None
 
     def _executa_urmatorul(
-        self, recognizer: sr.Recognizer, source: sr.Microphone | None
+            self, recognizer: sr.Recognizer, source: sr.Microphone | None
     ) -> bool:
         urmatorul = self.traseu.trece_la_urmatorul()
         if urmatorul:
@@ -291,22 +358,53 @@ class HeribotController:
                 urmatorul, self.traseu.index_curent, self.traseu.total
             )
             self.gui.adauga_log(
-                "Sistem", f"Trecere la obiectivul {urmatorul['id']}: {urmatorul['nume']}", "sys"
+                "Sistem",
+                f"Trecere la obiectivul {urmatorul['id']} ({urmatorul['parte']}): {urmatorul['nume']}",
+                "sys",
             )
-            mesaj_tranzitie = (
-                f"Pornim spre următorul obiectiv! {urmatorul['introducere']} "
-                "Pentru a pune întrebări sau a adăuga ceva, spuneți stop sau întrebare."
-            )
-            return self._vorbeste_cu_intrerupere(mesaj_tranzitie, recognizer, source)
+            mesaj_tranzitie = f"Mergem mai departe! {urmatorul['introducere']}"
+            propozitii = self.motor_vocal.imparte_in_propozitii(mesaj_tranzitie)
+            return self._vorbeste_din_stream(propozitii, recognizer, source, foloseste_conector=False)
 
         self._vorbeste_simplu(
             "Am ajuns la finalul turului nostru prin patrimoniul Bucovinei! Vă mulțumesc pentru vizită!"
         )
         return False
 
-    def _raspunde_la_intrebare(
-        self, text_utilizator: str, recognizer: sr.Recognizer, source: sr.Microphone | None
+    def _executa_goto(
+            self,
+            obiectiv_id: int,
+            recognizer: sr.Recognizer,
+            source: sr.Microphone | None,
+            anunta_tranzitia: bool = True,
     ) -> bool:
+        tinta = self.traseu.mergi_la_id(obiectiv_id)
+        if not tinta:
+            return False
+
+        # Aici va fi apelul către Arduino: ex. self.arduino.mergi_la(obiectiv_id)
+        self.gui.actualizeaza_obiectiv(tinta, self.traseu.index_curent, self.traseu.total)
+        self.gui.adauga_log(
+            "Sistem",
+            f"Deplasare la obiectivul {tinta['id']} ({tinta['parte']}): {tinta['nume']}",
+            "sys",
+        )
+
+        mesaj = (
+            f"Am ajuns la obiectivul {tinta['id']}! {tinta['introducere']}"
+            if anunta_tranzitia
+            else tinta["introducere"]
+        )
+        propozitii = self.motor_vocal.imparte_in_propozitii(mesaj)
+        return self._vorbeste_din_stream(propozitii, recognizer, source, foloseste_conector=False)
+
+    def _raspunde_la_intrebare(
+            self, text_utilizator: str, recognizer: sr.Recognizer, source: sr.Microphone | None
+    ) -> bool:
+        # Ignorăm taste accidentale (ex. "\", ".", spații) care nu conțin cuvinte reale
+        if not re.search(r"[a-zA-ZăâîșțĂÂÎȘȚ0-9]{2,}", text_utilizator):
+            return False
+
         self.gui.adauga_log("Vizitator", text_utilizator, "user")
         text_mic = text_utilizator.strip().lower()
 
@@ -322,14 +420,29 @@ class HeribotController:
         if any(cuv in text_mic for cuv in COMENZI_NEXT):
             return self._executa_urmatorul(recognizer, source)
 
-        self.gui.seteaza_stare("PROCESEAZA", "🧠 GÂNDESC RĂSPUNSUL...", "Consult AI-ul pentru detalii")
+        self.gui.seteaza_stare("PROCESEAZA", "🧠 GÂNDESC RĂSPUNSUL...", "Analizez intenția și contextul")
         obiectiv = self.traseu.obtine_curent()
-        text_curat, eroare = self.ai.intreaba(text_utilizator, obiectiv)
+        stare_navigare = {
+            "intentie": "ANS",
+            "goto_id": None,
+            "intentie_gata": threading.Event(),
+        }
+        stream_propozitii = self.ai.intreaba_stream(text_utilizator, obiectiv, stare_navigare)
 
-        if eroare:
-            self.gui.adauga_log("Sistem", f"Eroare API ({eroare}), folosesc răspunsul local.", "sys")
+        intrerupt = self._vorbeste_din_stream(
+            stream_propozitii,
+            recognizer,
+            source,
+            foloseste_conector=True,
+            stare_navigare=stare_navigare,
+        )
 
-        return self._vorbeste_cu_intrerupere(text_curat, recognizer, source)
+        if not intrerupt and stare_navigare["goto_id"] is not None:
+            return self._executa_goto(
+                stare_navigare["goto_id"], recognizer, source, anunta_tranzitia=False
+            )
+
+        return intrerupt
 
     def _worker_principal(self):
         self._preincarca_replici_fixe()
@@ -337,31 +450,34 @@ class HeribotController:
             return
 
         recognizer = sr.Recognizer()
-        recognizer.pause_threshold = 1.1
-        recognizer.non_speaking_duration = 0.5
+        # Pauză scurtă (0.55s) pentru răspunsuri rapide după ce termini de vorbit
+        recognizer.pause_threshold = 0.55
+        recognizer.non_speaking_duration = 0.35
         recognizer.dynamic_energy_threshold = False
 
         with sr.Microphone() as source:
             if self.mic_activ_event.is_set():
                 self.gui.seteaza_stare(
-                    "CALIBRARE", "🎙️ CALIBRARE ZGOMOT (2s)...", "Păstrați liniștea un moment"
+                    "CALIBRARE", "🎙️ CALIBRARE ZGOMOT (1.5s)...", "Păstrați liniștea un moment"
                 )
                 self.gui.adauga_log(
-                    "Sistem", "Calibrare zgomot ambiental (2 secunde)... Păstrați liniștea.", "sys"
+                    "Sistem", "Calibrare zgomot ambiental (1.5 secunde)...", "sys"
                 )
-                recognizer.adjust_for_ambient_noise(source, duration=2)
-                recognizer.energy_threshold += 180
+                recognizer.adjust_for_ambient_noise(source, duration=1.5)
+                recognizer.energy_threshold += 160
 
             primul_obiectiv = self.traseu.obtine_curent()
             mesaj_start = (
                 f"Bun venit! Sunt heribot, ghidul vostru. {primul_obiectiv['introducere']} "
-                "Pentru a pune întrebări sau a adăuga ceva, spuneți stop sau întrebare."
+                "Pentru a pune întrebări, spuneți stop sau întrebare."
             )
-            a_fost_intrerupt = self._vorbeste_cu_intrerupere(mesaj_start, recognizer, source)
+            propozitii_start = self.motor_vocal.imparte_in_propozitii(mesaj_start)
+            a_fost_intrerupt = self._vorbeste_din_stream(
+                propozitii_start, recognizer, source, foloseste_conector=False
+            )
 
             while not self.inchide_app_event.is_set():
                 try:
-                    # 1. Procesăm comenzile venite din UI (butoane sau mesaje scrise în chat)
                     if not self.comenzi_ui.empty():
                         tip_cmd, payload = self.comenzi_ui.get_nowait()
                         if tip_cmd == "STOP":
@@ -372,12 +488,17 @@ class HeribotController:
                             a_fost_intrerupt = self._executa_urmatorul(recognizer, source)
                         elif tip_cmd == "REPEAT":
                             obj = self.traseu.obtine_curent()
-                            a_fost_intrerupt = self._vorbeste_cu_intrerupere(
-                                obj["introducere"], recognizer, source
+                            props = self.motor_vocal.imparte_in_propozitii(obj["introducere"])
+                            a_fost_intrerupt = self._vorbeste_din_stream(
+                                props, recognizer, source, foloseste_conector=False
                             )
                         elif tip_cmd == "TEXT_QUERY":
                             a_fost_intrerupt = self._raspunde_la_intrebare(
                                 payload, recognizer, source
+                            )
+                        elif tip_cmd == "GOTO":
+                            a_fost_intrerupt = self._executa_goto(
+                                int(payload), recognizer, source, anunta_tranzitia=True
                             )
                         continue
 
@@ -386,7 +507,6 @@ class HeribotController:
                             self._vorbeste_simplu("Te ascult!")
                         a_fost_intrerupt = False
 
-                    # 2. Dacă microfonul este oprit, rămânem în modul exclusiv chat
                     if not self.mic_activ_event.is_set():
                         if self.gui.stare_curenta != "MUT":
                             self.gui.seteaza_stare(
@@ -394,19 +514,17 @@ class HeribotController:
                                 "🔇 MICROFON OPRIT",
                                 "Scrie întrebarea în chat-ul din dreapta",
                             )
-                        time.sleep(0.1)
+                        time.sleep(0.08)
                         continue
 
-                    # Recalibrare scurtă dacă utilizatorul tocmai a repornit microfonul
                     if self.necesita_recalibrare:
                         self.gui.seteaza_stare(
                             "CALIBRARE", "🎙️ CALIBRARE ZGOMOT (1s)...", "Ajustez nivelul ambiental"
                         )
-                        recognizer.adjust_for_ambient_noise(source, duration=1)
-                        recognizer.energy_threshold += 180
+                        recognizer.adjust_for_ambient_noise(source, duration=1.0)
+                        recognizer.energy_threshold += 160
                         self.necesita_recalibrare = False
 
-                    # 3. Ascultare cu feedback vizual live (ASCULTA vs. CAPTEAZA_VOCE)
                     audio = self._asculta_fraza_cu_indicator_clar(recognizer, source)
                     if audio is None:
                         continue
@@ -420,14 +538,14 @@ class HeribotController:
                     )
 
                 except sr.UnknownValueError:
-                    # S-a detectat un zgomot scurt care nu a fost vorbire clară
                     continue
                 except sr.RequestError as e:
                     self.gui.adauga_log("Sistem", f"Eroare recunoaștere vocală: {e}", "sys")
-                    time.sleep(1)
+                    time.sleep(0.5)
 
 
 if __name__ == "__main__":
-    root = tk.Tk()
-    app = HeribotController(root)
-    root.mainloop()
+    app = QApplication(sys.argv)
+    controller = HeribotController()
+    controller.gui.show()
+    sys.exit(app.exec())

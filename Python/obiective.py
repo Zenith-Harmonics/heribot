@@ -94,6 +94,7 @@ class ManagerTraseu:
     def __init__(self):
         self.obiective = OBIECTIVE_MUZEU
         self.index_curent = 0
+        self.vizitate: set[int] = {self.obiective[0]["id"]}
 
     @property
     def total(self) -> int:
@@ -105,5 +106,23 @@ class ManagerTraseu:
     def trece_la_urmatorul(self) -> dict | None:
         if self.index_curent + 1 < self.total:
             self.index_curent += 1
-            return self.obtine_curent()
+            obj = self.obtine_curent()
+            self.vizitate.add(obj["id"])
+            return obj
         return None
+
+    def mergi_la_id(self, obiectiv_id: int) -> dict | None:
+        for idx, obj in enumerate(self.obiective):
+            if obj["id"] == obiectiv_id:
+                self.index_curent = idx
+                self.vizitate.add(obj["id"])
+                return obj
+        return None
+
+    def genereaza_catalog_complet(self) -> str:
+        linii = []
+        for obj in self.obiective:
+            linii.append(
+                f"- ID {obj['id']} | Partea {obj['parte']} | {obj['nume']}: {obj['detalii_ai']}"
+            )
+        return "\n".join(linii)
