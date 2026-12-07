@@ -56,6 +56,7 @@ class HeribotController:
         self.mic_activ_event = threading.Event()
         self.mic_activ_event.set()
         self.necesita_recalibrare = False
+        self._prag_baza = 0.0  # prag după calibrarea ambientală; la recalibrare nu acumulăm offset
 
         # Modul implicit: ROBOT REAL (turul nu pornește fără robot conectat);
         # comutarea pe SIMULARE se face din toggle-ul din headerul GUI.
@@ -281,42 +282,50 @@ class HeribotController:
         self, recognizer: sr.Recognizer, source: sr.Microphone
     ) -> bool:
         """
-        Monitorizează energia audio în timp ce robotul vorbește.
-        Dacă cineva vorbește tare peste robot (~0.25s continuu), îl oprește instantaneu.
+        În timp ce robotul vorbește, ascultă doar întreruperi VALIDE: o frază tare
+        (prag ridicat, ca să nu ne declanșeze propria voce din boxă) care se transcrie
+        cu unul dintre CUVINTE_INTRERUPERE («stop», «întrebare»). Zgomotul ambiental,
+        bătăi în masă etc. NU mai întrerup ghidul — doar cuvintele cheie o fac.
         """
-        prag_barge_in = recognizer.energy_threshold * 1.45
-        secunde_per_chunk = source.CHUNK / float(source.SAMPLE_RATE)
-        timp_peste_prag = 0.0
+        prag_vechi = recognizer.energy_threshold
+        # prag marit cât timp ascultăm peste propria voce redată
+        recognizer.energy_threshold = max(prag_vechi * 2.2, prag_vechi + 300)
+        try:
+            while self.motor_vocal.este_activ():
+                if self.oprire_voce_event.is_set() or self.inchide_app_event.is_set():
+                    self.motor_vocal.opreste()
+                    return True
 
-        while self.motor_vocal.este_activ():
-            if self.oprire_voce_event.is_set() or self.inchide_app_event.is_set():
-                self.motor_vocal.opreste()
-                return True
+                if not self.mic_activ_event.is_set():
+                    time.sleep(0.03)
+                    continue
 
-            if not self.mic_activ_event.is_set():
-                time.sleep(0.03)
-                continue
+                try:
+                    audio = recognizer.listen(source, timeout=0.4, phrase_time_limit=2.5)
+                except sr.WaitTimeoutError:
+                    continue
+                except Exception:
+                    time.sleep(0.03)
+                    continue
 
-            try:
-                buffer = source.stream.read(source.CHUNK)
-                energia = calculeaza_rms(buffer)
-                if energia > prag_barge_in:
-                    timp_peste_prag += secunde_per_chunk
-                    if timp_peste_prag >= 0.25:
-                        self.motor_vocal.opreste()
-                        self.oprire_voce_event.set()
-                        self.robot.stop()  # și robotul fizic se oprește la barge-in
-                        self.gui.seteaza_stare(
-                            "INTRERUPT", "✋ ÎNTRERUPT DE VIZITATOR", "Te ascult..."
-                        )
-                        self.gui.adauga_log("Sistem", "Ghid întrerupt de vizitator.", "sys")
-                        return True
-                else:
-                    timp_peste_prag = max(0.0, timp_peste_prag - secunde_per_chunk * 0.5)
-            except Exception:
-                time.sleep(0.03)
+                try:
+                    text = recognizer.recognize_google(audio, language="ro-RO").lower()
+                except (sr.UnknownValueError, sr.RequestError):
+                    continue
 
-        return False
+                if any(cuv in text for cuv in CUVINTE_INTRERUPERE):
+                    self.motor_vocal.opreste()
+                    self.oprire_voce_event.set()
+                    self.robot.stop()  # și robotul fizic se oprește la întrerupere
+                    self.gui.seteaza_stare(
+                        "INTRERUPT", "✋ ÎNTRERUPT DE VIZITATOR", f"«{text}» — te ascult..."
+                    )
+                    self.gui.adauga_log("Vizitator", text, "user")
+                    self.gui.adauga_log("Sistem", "Ghid întrerupt vocal (stop/întrebare).", "sys")
+                    return True
+            return False
+        finally:
+            recognizer.energy_threshold = prag_vechi
 
     def _vorbeste_din_stream(
         self,
@@ -327,7 +336,7 @@ class HeribotController:
         stare_navigare: dict | None = None,
     ) -> bool:
         sub = (
-            "Vorbește peste mine sau apasă Stop pentru a mă întrerupe"
+            "Spune «stop» sau «întrebare» ca să mă întrerupi"
             if self.mic_activ_event.is_set()
             else "Microfon oprit — folosește chat-ul sau butonul Stop"
         )
@@ -648,7 +657,12 @@ class HeribotController:
                     "Sistem", "Calibrare zgomot ambiental (1.5 secunde)...", "sys"
                 )
                 recognizer.adjust_for_ambient_noise(source, duration=1.5)
-                recognizer.energy_threshold += 160
+                # offset fix față de baza măsurată — să nu creștem pragul la fiecare recalibrare
+                self._prag_baza = recognizer.energy_threshold
+                recognizer.energy_threshold = self._prag_baza + 100
+                self.gui.adauga_log(
+                    "Sistem", f"Calibrare OK — prag energie {recognizer.energy_threshold:.0f} (bază {self._prag_baza:.0f}).", "sys"
+                )
 
             # Poartă de start: turul pornește doar la comandă — voce («start») sau
             # text (butonul ▶️ START / «start» în chat)
@@ -739,7 +753,11 @@ class HeribotController:
                             "CALIBRARE", "🎙️ CALIBRARE ZGOMOT (1s)...", "Ajustez nivelul ambiental"
                         )
                         recognizer.adjust_for_ambient_noise(source, duration=1.0)
-                        recognizer.energy_threshold += 160
+                        self._prag_baza = recognizer.energy_threshold
+                        recognizer.energy_threshold = self._prag_baza + 100
+                        self.gui.adauga_log(
+                            "Sistem", f"Recalibrare OK — prag energie {recognizer.energy_threshold:.0f}.", "sys"
+                        )
                         self.necesita_recalibrare = False
 
                     audio = self._asculta_fraza_cu_indicator_clar(recognizer, source)

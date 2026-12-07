@@ -62,10 +62,17 @@ TOATE_REPLICILE_CONECTOR = [
 
 class MotorVocal:
     def __init__(self):
-        pygame.mixer.init(frequency=24000, buffer=512)
+        # mixer-ul NU se inițializează aici (ALSA face probing lent la startup, cu erori
+        # în consolă) — îl pornim lazy la prima redare, când chiar avem nevoie de sunet
+        self._mixer_gata = False
         self.cache_ram: dict[str, bytes] = {}
         self._cache_lock = threading.Lock()  # preîncărcarea rulează în thread separat
         os.makedirs(CACHE_DIR, exist_ok=True)
+
+    def _asigura_mixer(self):
+        if not self._mixer_gata:
+            pygame.mixer.init(frequency=24000, buffer=512)
+            self._mixer_gata = True
 
     @staticmethod
     def imparte_in_propozitii(text: str) -> list[str]:
@@ -156,14 +163,13 @@ class MotorVocal:
         return text, self.obtine_audio(text)
 
     def reda_buffer(self, audio_fp: io.BytesIO):
+        self._asigura_mixer()
         pygame.mixer.music.load(audio_fp)
         pygame.mixer.music.play()
 
-    @staticmethod
-    def este_activ() -> bool:
-        return pygame.mixer.music.get_busy()
+    def este_activ(self) -> bool:
+        return self._mixer_gata and pygame.mixer.music.get_busy()
 
-    @staticmethod
-    def opreste():
-        if pygame.mixer.music.get_busy():
+    def opreste(self):
+        if self._mixer_gata and pygame.mixer.music.get_busy():
             pygame.mixer.music.stop()
