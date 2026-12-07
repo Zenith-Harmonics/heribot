@@ -19,13 +19,13 @@ QGPMaker_Encoder encFR(4, 1440);
 // Front HC-SR04 Pins
 const int TRIG_FRONT = A0;
 const int ECHO_FRONT = A1;
-const unsigned long PING_TIMEOUT_US = 12000;  // ~2m max range
+const unsigned long PING_TIMEOUT_US = 12000;
 
-// Speed-adaptive obstacle thresholds (scales linearly with PWM speed 60..255)
-const float MIN_STOP_CM        = 12.0;  // Stop distance at lowest speed (PWM 60)
-const float MAX_STOP_CM        = 32.0;  // Stop distance at full speed (PWM 255)
-const float HYSTERESIS_CM      = 6.0;   // Extra clear distance required before resuming
-const uint8_t CONFIRM_HITS     = 2;     // Require 2 consecutive blocked readings to eliminate false stops
+// Speed-adaptive obstacle thresholds
+const float MIN_STOP_CM    = 12.0;
+const float MAX_STOP_CM    = 32.0;
+const float HYSTERESIS_CM  = 6.0;
+const uint8_t CONFIRM_HITS = 2;
 
 // Calibrated 60mm wheel constants
 const float WHEEL_DIAMETER_M = 0.060;
@@ -46,8 +46,16 @@ uint8_t clearHitCount = 0;
 bool obstacleBlocked = false;
 bool wantForward = false;
 
+float activeTargetM = 0.0;
 String inputBuffer = "";
 String robotState = "IDLE";
+String lastSentState = "";
+
+// Forward declarations (prevents Arduino IDE default-argument prototype errors)
+void resetOdometry();
+void sendTelemetry(const char* eventName = "UPDATE");
+void setRobotState(String newState, const char* eventName = "STATE_CHANGE");
+void stopRobot(const char* eventName = "STOPPED");
 
 void setup() {
   Serial.begin(9600);
@@ -58,10 +66,9 @@ void setup() {
   digitalWrite(TRIG_FRONT, LOW);
 
   resetOdometry();
-  stopRobot();
+  stopRobot("BOOT");
 }
 
-// Single raw ultrasonic reading in cm (ignores impossible < 2.5cm transducer ringing)
 float pingSingleCm() {
   digitalWrite(TRIG_FRONT, LOW);
   delayMicroseconds(2);
@@ -73,11 +80,9 @@ float pingSingleCm() {
   if (duration == 0) return 999.0;
 
   float cm = (duration * 0.0343) / 2.0;
-  if (cm < 2.5) return 999.0;  // Filter out acoustic ringing / impossible zero-range spikes
-  return cm;
+  return (cm < 2.5) ? 999.0 : cm;
 }
 
-// 3-sample median filter to reject single-ping vibration or floor bounce noise
 float readFilteredUltrasonicCm() {
   float a = pingSingleCm();
   delayMicroseconds(400);
@@ -90,7 +95,6 @@ float readFilteredUltrasonicCm() {
   return c;
 }
 
-// Calculates dynamic stop distance in cm based on current motor PWM speed
 float getDynamicStopCm(uint8_t pwm) {
   int clamped = constrain((int)pwm, 60, 255);
   float ratio = (clamped - 60.0) / (255.0 - 60.0);
@@ -149,6 +153,38 @@ float getDistanceMeters() {
   return getAverageTicks() * METERS_PER_TICK;
 }
 
+// Streams: DATA,<distance_m>,<target_m>,<remaining_m>,<front_cm>,<speed>,<state>,<event>
+void sendTelemetry(const char* eventName) {
+  float dist = getDistanceMeters();
+  float rem = (robotState == "MOVING_DIST" || robotState == "OBSTACLE_WAIT") ? (activeTargetM - dist) : 0.0;
+  float safeFront = (frontDistCm > 400.0) ? -1.0 : frontDistCm;
+
+  Serial.print("DATA,");
+  Serial.print(dist, 3);
+  Serial.print(",");
+  Serial.print(activeTargetM, 3);
+  Serial.print(",");
+  Serial.print(rem, 3);
+  Serial.print(",");
+  Serial.print(safeFront, 1);
+  Serial.print(",");
+  Serial.print(currentSpeed);
+  Serial.print(",");
+  Serial.print(robotState);
+  Serial.print(",");
+  Serial.println(eventName);
+
+  lastSentState = robotState;
+  lastTelemetryTime = millis();
+}
+
+void setRobotState(String newState, const char* eventName) {
+  if (robotState != newState) {
+    robotState = newState;
+    sendTelemetry(eventName);
+  }
+}
+
 void drive(uint8_t leftSpeed, uint8_t leftDir, uint8_t rightSpeed, uint8_t rightDir) {
   activeDrivePWM = max(leftSpeed, rightSpeed);
   motorFL->setSpeed(leftSpeed);
@@ -167,29 +203,20 @@ void brakeMotors() {
   drive(0, BRAKE, 0, BRAKE);
 }
 
-void stopRobot() {
+void stopRobot(const char* eventName) {
   wantForward = false;
+  activeTargetM = 0.0;
   brakeMotors();
   robotState = "IDLE";
-}
-
-void sendTelemetry(float targetM = 0.0) {
-  Serial.print("DATA,");
-  Serial.print(getDistanceMeters(), 3);
-  Serial.print(",");
-  Serial.print(targetM, 3);
-  Serial.print(",");
-  Serial.print(currentSpeed);
-  Serial.print(",");
-  Serial.println(robotState);
+  sendTelemetry(eventName);
 }
 
 void driveExactMeters(float targetMeters, uint8_t baseSpeed) {
   resetOdometry();
+  activeTargetM = targetMeters;
   uint8_t dir = (targetMeters >= 0) ? FORWARD : BACKWARD;
   float goal = abs(targetMeters);
-  robotState = "MOVING_DIST";
-  unsigned long lastUpdate = 0;
+  setRobotState("MOVING_DIST", "MOVE_STARTED");
 
   while (true) {
     updateFrontSensor();
@@ -197,24 +224,22 @@ void driveExactMeters(float targetMeters, uint8_t baseSpeed) {
     if (Serial.available() > 0) {
       if (Serial.peek() == 'S') {
         while (Serial.available() > 0) Serial.read();
-        stopRobot();
-        sendTelemetry(targetMeters);
+        stopRobot("ABORTED");
         return;
       }
     }
 
     if (dir == FORWARD && obstacleBlocked) {
       brakeMotors();
-      robotState = "OBSTACLE_WAIT";
-      if (millis() - lastUpdate >= 250) {
-        lastUpdate = millis();
-        sendTelemetry(targetMeters);
+      setRobotState("OBSTACLE_WAIT", "OBSTACLE_PAUSED");
+      if (millis() - lastTelemetryTime >= 250) {
+        sendTelemetry("OBSTACLE_WAIT");
       }
       delay(20);
       continue;
     }
 
-    robotState = "MOVING_DIST";
+    setRobotState("MOVING_DIST", "MOVE_RESUMED");
 
     float traveled = abs(getDistanceMeters());
     float remaining = goal - traveled;
@@ -222,8 +247,6 @@ void driveExactMeters(float targetMeters, uint8_t baseSpeed) {
 
     uint8_t speed = baseSpeed;
     if (remaining < 0.12 && speed > 90) speed = 90;
-
-    // Proportional slowdown if an object is detected within 15cm ahead of the dynamic stop zone
     if (dir == FORWARD && frontDistCm < (getDynamicStopCm(speed) + 15.0) && speed > 85) {
       speed = 85;
     }
@@ -237,17 +260,19 @@ void driveExactMeters(float targetMeters, uint8_t baseSpeed) {
 
     drive(leftPWM, dir, rightPWM, dir);
 
-    if (millis() - lastUpdate >= 200) {
-      lastUpdate = millis();
-      sendTelemetry(targetMeters);
+    if (millis() - lastTelemetryTime >= 200) {
+      sendTelemetry("MOVING");
     }
     delay(15);
   }
 
-  stopRobot();
+  brakeMotors();
   delay(200);
+  wantForward = false;
+  robotState = "IDLE";
   lastCmdTime = millis();
-  sendTelemetry(targetMeters);
+  sendTelemetry("TARGET_REACHED");
+  activeTargetM = 0.0;
 }
 
 void processLine(String line) {
@@ -260,42 +285,50 @@ void processLine(String line) {
   switch (cmd) {
     case 'F':
       wantForward = true;
+      activeTargetM = 0.0;
       if (obstacleBlocked) {
         brakeMotors();
-        robotState = "OBSTACLE_WAIT";
+        setRobotState("OBSTACLE_WAIT", "OBSTACLE_PAUSED");
       } else {
         drive(currentSpeed, FORWARD, currentSpeed, FORWARD);
-        robotState = "FORWARD";
+        setRobotState("FORWARD", "MOVING");
       }
       break;
     case 'B':
       wantForward = false;
+      activeTargetM = 0.0;
       drive(currentSpeed, BACKWARD, currentSpeed, BACKWARD);
-      robotState = "BACKWARD";
+      setRobotState("BACKWARD", "MOVING");
       break;
     case 'L':
       wantForward = false;
+      activeTargetM = 0.0;
       drive(currentSpeed, BACKWARD, currentSpeed, FORWARD);
-      robotState = "LEFT";
+      setRobotState("LEFT", "MOVING");
       break;
     case 'R':
       wantForward = false;
+      activeTargetM = 0.0;
       drive(currentSpeed, FORWARD, currentSpeed, BACKWARD);
-      robotState = "RIGHT";
+      setRobotState("RIGHT", "MOVING");
       break;
     case 'S':
-      stopRobot();
+      stopRobot("STOPPED");
       break;
     case 'C':
       resetOdometry();
-      sendTelemetry();
+      activeTargetM = 0.0;
+      sendTelemetry("ODOMETRY_RESET");
       break;
-    case '1': currentSpeed = 110; break;
-    case '2': currentSpeed = 160; break;
-    case '3': currentSpeed = 220; break;
+    case '1': currentSpeed = 110; sendTelemetry("SPEED_CHANGED"); break;
+    case '2': currentSpeed = 160; sendTelemetry("SPEED_CHANGED"); break;
+    case '3': currentSpeed = 220; sendTelemetry("SPEED_CHANGED"); break;
     case 'V': {
       int spd = line.substring(1).toInt();
-      if (spd >= 60 && spd <= 255) currentSpeed = spd;
+      if (spd >= 60 && spd <= 255) {
+        currentSpeed = spd;
+        sendTelemetry("SPEED_CHANGED");
+      }
       break;
     }
     case 'M': {
@@ -315,10 +348,10 @@ void loop() {
   if (wantForward) {
     if (obstacleBlocked && robotState != "OBSTACLE_WAIT") {
       brakeMotors();
-      robotState = "OBSTACLE_WAIT";
+      setRobotState("OBSTACLE_WAIT", "OBSTACLE_PAUSED");
     } else if (!obstacleBlocked && robotState == "OBSTACLE_WAIT") {
       drive(currentSpeed, FORWARD, currentSpeed, FORWARD);
-      robotState = "FORWARD";
+      setRobotState("FORWARD", "MOVE_RESUMED");
     }
   }
 
@@ -333,11 +366,12 @@ void loop() {
   }
 
   if (robotState != "IDLE" && (millis() - lastCmdTime > FAILSAFE_MS)) {
-    stopRobot();
+    stopRobot("FAILSAFE_STOP");
   }
 
-  if (millis() - lastTelemetryTime >= 250) {
-    lastTelemetryTime = millis();
-    sendTelemetry();
+  // Stream every 200ms while moving, or every 1000ms while idle
+  unsigned long interval = (robotState == "IDLE") ? 1000 : 200;
+  if (millis() - lastTelemetryTime >= interval) {
+    sendTelemetry(robotState == "IDLE" ? "HEARTBEAT" : "MOVING");
   }
 }
