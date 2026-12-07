@@ -344,14 +344,15 @@ class Twin3DWidget(QOpenGLWidget):
         self._tinta_rot = 0.0
         self._odometrie_activ = False  # True când poziția vine din telemetria robotului fizic
 
-        # Poziția robotului (pornire la intrare, orientat înspre coridor = -Z)
+        # Poziția robotului la intrare. După răsturnarea modelului, „înainte” e +Z,
+        # deci pornim cu rot = 180° ca să fie orientat înspre coridor (-Z), nu spre perete.
         self.robot_poz = np.array([0.0, 0.0, -1.0], dtype=np.float32)
-        self.robot_rot = 0.0
+        self.robot_rot = 180.0
 
         # Orbită cameră în modul urmărire. Valorile curente sunt „eased” spre ținte,
         # ca mișcarea să fie fluidă (fără sărituri când tragem de mouse sau când
         # robotul se rotește la un exponat nou).
-        self._yaw, self._yaw_t = 0.0, 0.0
+        self._yaw, self._yaw_t = math.radians(180.0), math.radians(180.0)  # camera în spate la start
         self._pitch, self._pitch_t = 0.45, 0.45
         self._distanta, self._distanta_t = 2.8, 2.8
         self._ochi_actual = None  # poziția camerei, interpolată lin spre cea dorită

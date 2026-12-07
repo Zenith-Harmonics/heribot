@@ -556,6 +556,10 @@ class HeribotGUI(QWidget):
         )
 
     def _configureaza_scurtaturi(self):
+        # F11 comută full screen on/off (implicit e full screen, vezi main.py)
+        sc_full = QShortcut(QKeySequence(Qt.Key.Key_F11), self)
+        sc_full.activated.connect(self._toggle_fullscreen)
+
         sc_stop = QShortcut(QKeySequence(Qt.Key.Key_Space), self)
         sc_stop.activated.connect(self._on_space_shortcut)
 
@@ -670,6 +674,12 @@ class HeribotGUI(QWidget):
         self._actualizeaza_stil_butoane_mic()
         if not self.mic_activ:
             self.entry_intrebare.setFocus()
+
+    def _toggle_fullscreen(self):
+        if self.isFullScreen():
+            self.showNormal()
+        else:
+            self.showFullScreen()
 
     def _on_space_shortcut(self):
         if not self.entry_intrebare.hasFocus():

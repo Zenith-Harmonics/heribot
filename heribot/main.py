@@ -631,6 +631,7 @@ def main():
     app = QApplication(sys.argv)
     controller = HeribotController()
     controller.gui.show()
+    controller.gui.showFullScreen()  # full screen implicit; F11 comută (vezi gui.py)
     cod = app.exec()
     controller.twin_3d.inchide()
     controller.robot.inchide()  # oprește robotul fizic și telemetria
