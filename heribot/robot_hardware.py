@@ -54,12 +54,19 @@ class RobotFizic:
         activ: dacă False, toate comenzile sunt no-op (mod doar simulare).
     """
 
-    def __init__(self, on_log=None, activ: bool | None = None):
+    def __init__(self, on_log=None, activ: bool | None = None, on_pozitie=None):
+        """
+        on_pozitie: callback opțional `on_pozitie(distanta_m, stare)` apelat la fiecare
+        citire de telemetrie — sursa de adevăr pentru poziția robotului (folosită
+        și pentru sincronizarea digital twin-ului).
+        """
         self.on_log = on_log
+        self.on_pozitie = on_pozitie
         self.activ = ROBOT_FIZIC_ACTIV if activ is None else activ
         self._baza_url = ESP32_URL.rstrip("/")
         self._client = httpx.Client(timeout=5.0)
         self._z_curenta = 0.0  # poziția curentă pe coridor, calculată din comenzi (m)
+        self._distanta_telemetrie: float | None = None  # ultima distanță raportată de encodere
         self._lock = threading.Lock()
         self._telemetrie_event = threading.Event()
         self._telemetrie_thread: threading.Thread | None = None
@@ -154,7 +161,10 @@ class RobotFizic:
         if id_ob not in DISTANTE_OBIECTIVE:
             return
         with self._lock:
-            delta = DISTANTE_OBIECTIVE[id_ob] - self._z_curenta
+            # dacă avem telemetrie de la encodere, ea e sursa de adevăr; altfel folosim
+            # poziția calculată din comenzile trimise
+            baza = self._distanta_telemetrie if self._distanta_telemetrie is not None else self._z_curenta
+            delta = DISTANTE_OBIECTIVE[id_ob] - baza
         self.drive_meters(delta)
         parte = str(obiectiv.get("parte", "")).lower()
         self.viraj("L" if "stânga" in parte or "stanga" in parte else "R")
@@ -182,6 +192,12 @@ class RobotFizic:
             while not self._telemetrie_event.is_set():
                 stare = self.status()
                 if stare is not None:
+                    self._distanta_telemetrie = float(stare.get("distance_m", 0.0))
+                    if self.on_pozitie:
+                        try:
+                            self.on_pozitie(self._distanta_telemetrie, stare.get("state", ""))
+                        except Exception as e:
+                            self._log(f"Eroare callback poziție: {e}")
                     if stare.get("state") != self._ultima_stare:
                         self._ultima_stare = stare.get("state", "")
                         self._log(

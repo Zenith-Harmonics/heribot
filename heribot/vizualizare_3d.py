@@ -59,6 +59,8 @@ CULORI_STARE = {
     "VORBESTE": (0.220, 0.745, 0.973),
     "INTRERUPT": (0.973, 0.443, 0.443),
     "MUT": (0.392, 0.455, 0.545),
+    "ASTEAPTA_START": (0.663, 0.510, 0.976),
+    "DEPLASARE": (1.0, 0.55, 0.24),
 }
 
 # Ordinea obiectivelor din tur (oglindă din obiective.py): id -> (prefix exponat, parte)
@@ -340,6 +342,7 @@ class Twin3DWidget(QOpenGLWidget):
         self._id_obiectiv = 1
         self._tinta_poz = None
         self._tinta_rot = 0.0
+        self._odometrie_activ = False  # True când poziția vine din telemetria robotului fizic
 
         # Poziția robotului (pornire la intrare, orientat înspre coridor = -Z)
         self.robot_poz = np.array([0.0, 0.0, -1.0], dtype=np.float32)
@@ -380,7 +383,10 @@ class Twin3DWidget(QOpenGLWidget):
             return
         with self._lock:
             self._id_obiectiv = id_ob
-            self._tinta_poz = np.array(ancora[0], dtype=np.float32)
+            # când robotul fizic e sincronizat prin odometrie, poziția vine de la el;
+            # păstrăm doar orientarea spre exponat
+            if not self._odometrie_activ:
+                self._tinta_poz = np.array(ancora[0], dtype=np.float32)
             self._tinta_rot = ancora[1]
         # camera revine în spatele robotului (în coordonate lume, nu relative la robot)
         self._yaw_t = math.radians(ancora[1])
@@ -391,6 +397,18 @@ class Twin3DWidget(QOpenGLWidget):
         """Comută camera: "urmarire" (robot) sau "ansamblu"."""
         with self._lock:
             self._camera = "ansamblu" if mod == "ansamblu" else "urmarire"
+
+    def seteaza_distanta(self, distanta_m: float):
+        """
+        Sincronizare cu robotul fizic: poziția pe coridor vine din odometria lui
+        (distanță măsurată de encodere, în metri de la intrare). Robotul virtual
+        sare la z = -distanță; când odometria e activă, poziția nu mai e condusă
+        de ancore, doar orientarea (la schimbarea obiectivului).
+        """
+        with self._lock:
+            self._odometrie_activ = True
+            self._tinta_poz = np.array([0.0, 0.0, -float(distanta_m)], dtype=np.float32)
+        self.robot_poz[2] = -float(distanta_m)
 
     def inchide(self):
         """Oprește bucla de randare (la închiderea aplicației)."""

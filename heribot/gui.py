@@ -19,6 +19,7 @@ from PySide6.QtWidgets import (
 )
 
 from .vizualizare_3d import Twin3DWidget
+from .config import COMENZI_START
 
 
 class _UIBridge(QObject):
@@ -41,6 +42,8 @@ class AvatarWidget(QWidget):
         "VORBESTE": "#38BDF8",
         "INTRERUPT": "#F87171",
         "MUT": "#64748B",
+        "ASTEAPTA_START": "#A78BFA",
+        "DEPLASARE": "#FB923C",
     }
 
     def __init__(self, parent=None):
@@ -384,6 +387,12 @@ class HeribotGUI(QWidget):
         self.btn_mic_ctrl.clicked.connect(self._click_toggle_mic)
         ctrl_layout.addWidget(self.btn_mic_ctrl)
 
+        self.btn_start = QPushButton("▶️ START TUR")
+        self.btn_start.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_start.setStyleSheet("background-color: #34D399; color: #0F172A;")
+        self.btn_start.clicked.connect(self.comanda_start)
+        ctrl_layout.addWidget(self.btn_start)
+
         self.btn_stop = QPushButton("✋ STOP VOCE (Space)")
         self.btn_stop.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_stop.setStyleSheet("background-color: #F87171; color: #0F172A;")
@@ -682,6 +691,10 @@ class HeribotGUI(QWidget):
         self.on_opreste_audio()
         self.comenzi_ui.put(("GOTO", str(obj_id)))
 
+    def comanda_start(self):
+        """Pornește turul din interfață (alternativ la vocea «start»)."""
+        self.comenzi_ui.put(("START", ""))
+
     def comanda_stop(self):
         self.oprire_voce_event.set()
         self.on_opreste_audio()
@@ -705,7 +718,11 @@ class HeribotGUI(QWidget):
         self.entry_intrebare.clear()
         self.oprire_voce_event.set()
         self.on_opreste_audio()
-        self.comenzi_ui.put(("TEXT_QUERY", text))
+        # «start» în chat pornește turul, ca și comanda vocală
+        if text.lower() in COMENZI_START:
+            self.comenzi_ui.put(("START", ""))
+        else:
+            self.comenzi_ui.put(("TEXT_QUERY", text))
 
     def closeEvent(self, event):
         self.inchide_app_event.set()

@@ -18,6 +18,7 @@ from .config import (
     CUVINTE_INTRERUPERE,
     COMENZI_NEXT,
     COMENZI_STOP_TUR,
+    COMENZI_START,
 )
 from .obiective import ManagerTraseu
 from .ai_client import AssistantAI
@@ -78,10 +79,23 @@ class HeribotController:
         # Robot fizic (ESP32 → Arduino): activ doar dacă HERIBOT_ROBOT=1 în mediu.
         # La pornire resetăm odometria și începem să citim telemetria; deplasarea
         # propriu-zisă se trimite la fiecare schimbare de obiectiv (NEXT / NAV).
-        self.robot = RobotFizic(on_log=self.gui.adauga_log)
+        self.robot = RobotFizic(on_log=self.gui.adauga_log, on_pozitie=self._on_robot_telemetrie)
         if self.robot.activ:
             self.robot.reset_odometrie()
             self.robot.porneste_telemetrie()
+
+    def _on_robot_telemetrie(self, distanta_m: float, stare_robot: str):
+        """
+        Sincronizare digital twin ↔ robot fizic: poziția virtuală vine din odometria
+        reală (encodere), raportată de ESP32 prin /status — sursa de adevăr.
+        """
+        self.gui.twin_widget.seteaza_distanta(distanta_m)
+        if stare_robot == "MOVING_DIST":
+            self.gui.seteaza_stare(
+                "DEPLASARE", "🚶 ROBOTUL SE DEPLASEAZĂ...", f"distanță parcursă: {distanta_m:.2f} m"
+            )
+        elif stare_robot == "IDLE" and self.gui.stare_curenta == "DEPLASARE":
+            self.gui.seteaza_stare("ASCULTA", "🎤 TE ASCULT", "Vorbește clar sau scrie în chat")
 
         threading.Thread(target=self._worker_principal, daemon=True).start()
 
@@ -469,6 +483,33 @@ class HeribotController:
 
         return intrerupt
 
+    def _asteapta_start(self, recognizer: sr.Recognizer, source: sr.Microphone | None) -> bool:
+        """
+        Așteaptă startul turului: comandă START din UI (buton/chat) sau o frază
+        de start recunoscută vocal (COMENZI_START). Returnează False la închidere.
+        """
+        while not self.inchide_app_event.is_set():
+            while not self.comenzi_ui.empty():
+                tip_cmd, _payload = self.comenzi_ui.get_nowait()
+                if tip_cmd == "START":
+                    self.gui.adauga_log("Sistem", "Tur pornit din interfață.", "sys")
+                    return True
+            if self.mic_activ_event.is_set() and source is not None:
+                try:
+                    audio = recognizer.listen(source, timeout=1.0, phrase_time_limit=3.0)
+                    text = recognizer.recognize_google(audio, language="ro-RO").lower()
+                    if any(cuv in text for cuv in COMENZI_START):
+                        self.gui.adauga_log("Vizitator", text, "user")
+                        self.gui.adauga_log("Sistem", "Tur pornit vocal.", "sys")
+                        return True
+                except (sr.WaitTimeoutError, sr.UnknownValueError):
+                    pass
+                except sr.RequestError:
+                    time.sleep(0.5)
+            else:
+                time.sleep(0.1)
+        return False
+
     def _worker_principal(self):
         self._preincarca_replici_fixe()
         if self.inchide_app_event.is_set():
@@ -491,6 +532,19 @@ class HeribotController:
                 recognizer.adjust_for_ambient_noise(source, duration=1.5)
                 recognizer.energy_threshold += 160
 
+            # Poartă de start: turul pornește doar la comandă — voce («start») sau
+            # text (butonul ▶️ START / «start» în chat)
+            self.gui.seteaza_stare(
+                "ASTEAPTA_START",
+                "▶️ ASTEAPT STARTUL TURULUI",
+                "Spune «start» sau apasă ▶️ START / scrie «start» în chat",
+            )
+            if not self._asteapta_start(recognizer, source):
+                return
+            self.robot.mergi_la_obiectiv(
+                self.traseu.obtine_curent(), self.traseu.index_curent, self.traseu.total
+            )
+
             primul_obiectiv = self.traseu.obtine_curent()
             mesaj_start = (
                 f"Bun venit! Sunt heribot, ghidul vostru. {primul_obiectiv['introducere']} "
@@ -505,7 +559,9 @@ class HeribotController:
                 try:
                     if not self.comenzi_ui.empty():
                         tip_cmd, payload = self.comenzi_ui.get_nowait()
-                        if tip_cmd == "STOP":
+                        if tip_cmd == "START":
+                            pass  # turul e deja pornit; restartul vine cu funcționalitatea MCP
+                        elif tip_cmd == "STOP":
                             self.robot.stop()  # oprire fizică imediată
                             if self.mic_activ_event.is_set():
                                 self._vorbeste_simplu("Te ascult!")

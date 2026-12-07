@@ -33,6 +33,13 @@ heribot/
 
 Activare în `.env`: `HERIBOT_ROBOT=1`, `HERIBOT_ESP32_URL=http://<ip-esp32>`. Fără flag, aplicația rulează doar cu simularea (twin 3D), fără hardware. Demo cu server mock: `python -m heribot.robot_hardware`.
 
+### Localizare, navigație și sincronizare
+
+- **Unde știe robotul că e:** odometrie 1-DOF din 4 encodere (2880 ticks/rot, roți 60 mm), media pe cele 4 roți, zeroată la intrare cu `C`; raportată ca `DATA,distance_m,…` → ESP32 `/status`. Nu există senzor de orientare sau poziție absolută — eroarea se acumulează la derapaje și viraje deschise. (Îmbunătățire viitoare: IMU pentru heading sau marcaje/fiduciali la fiecare exponat.)
+- **Unde trebuie să meargă / când se oprește:** aplicația are harta (distanța pe coridor până la fiecare obiectiv + partea). Delta = `țintă − distanța curentă din telemetrie` (sursa de adevăr), trimisă ca `M<delta>`; Arduino oprește la atingerea țintei pe encodere (`MOVING_DIST` → `IDLE`), cu `S` de urgență și failsafe 2.5 s. Virajul spre exponat e temporizat (`L`/`R` + `S`).
+- **Sincronizare twin ↔ fizic:** fiecare citire `/status` împinge `distance_m` în `Twin3DWidget.seteaza_distanta()` — robotul virtual e poziționat pe coridor după odometria reală; orientarea (fața spre exponat) vine la schimbarea obiectivului.
+- **Pornirea turului:** pornește doar la comandă — voce («start», «începe», «hai») sau text (butonul ▶️ START / «start» în chat), prin starea `ASTEAPTA_START`.
+
 ## Instalare și rulare
 
 ```bash

@@ -15,6 +15,8 @@ VOCI_DISPONIBILE = [VOCE_GHID, "ro-RO-AlinaNeural", "ro-RO-EmilNeural"]
 CACHE_DIR = "cache_audio"
 
 CUVINTE_INTRERUPERE = ["stop", "întrebare", "intrebare"]
+# Fraze care pornesc turul (voce sau text în chat) când ghidul așteaptă startul
+COMENZI_START = ["start", "începe", "incepe", "pornim", "hai să mergem", "hai sa mergem", "hai"]
 COMENZI_NEXT = ["mergem mai departe", "următorul", "urmatorul", "continuă", "continua"]
 COMENZI_STOP_TUR = ["închide", "la revedere", "pa pa"]
 
