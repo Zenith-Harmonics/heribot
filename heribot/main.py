@@ -23,6 +23,7 @@ from .obiective import ManagerTraseu
 from .ai_client import AssistantAI
 from .audio_engine import MotorVocal, TOATE_REPLICILE_CONECTOR
 from .gui import HeribotGUI
+from .robot_hardware import RobotFizic
 
 
 def calculeaza_rms(raw_bytes: bytes) -> float:
@@ -73,6 +74,14 @@ class HeribotController:
             self.traseu.index_curent,
             self.traseu.total,
         )
+
+        # Robot fizic (ESP32 → Arduino): activ doar dacă HERIBOT_ROBOT=1 în mediu.
+        # La pornire resetăm odometria și începem să citim telemetria; deplasarea
+        # propriu-zisă se trimite la fiecare schimbare de obiectiv (NEXT / NAV).
+        self.robot = RobotFizic(on_log=self.gui.adauga_log)
+        if self.robot.activ:
+            self.robot.reset_odometrie()
+            self.robot.porneste_telemetrie()
 
         threading.Thread(target=self._worker_principal, daemon=True).start()
 
@@ -189,6 +198,7 @@ class HeribotController:
                     if timp_peste_prag >= 0.25:
                         self.motor_vocal.opreste()
                         self.oprire_voce_event.set()
+                        self.robot.stop()  # și robotul fizic se oprește la barge-in
                         self.gui.seteaza_stare(
                             "INTRERUPT", "✋ ÎNTRERUPT DE VIZITATOR", "Te ascult..."
                         )
@@ -369,6 +379,7 @@ class HeribotController:
             self.twin_3d.actualizeaza_obiectiv(
                 urmatorul, self.traseu.index_curent, self.traseu.total
             )
+            self.robot.mergi_la_obiectiv(urmatorul, self.traseu.index_curent, self.traseu.total)
             self.gui.adauga_log(
                 "Sistem",
                 f"Trecere la obiectivul {urmatorul['id']} ({urmatorul['parte']}): {urmatorul['nume']}",
@@ -394,7 +405,8 @@ class HeribotController:
         if not tinta:
             return False
 
-        # Aici va fi apelul către Arduino: ex. self.arduino.mergi_la(obiectiv_id)
+        # Apelul către robotul fizic (ESP32 → Arduino)
+        self.robot.mergi_la_obiectiv(tinta, self.traseu.index_curent, self.traseu.total)
         self.gui.actualizeaza_obiectiv(tinta, self.traseu.index_curent, self.traseu.total)
         self.twin_3d.actualizeaza_obiectiv(tinta, self.traseu.index_curent, self.traseu.total)
         self.gui.adauga_log(
@@ -494,6 +506,7 @@ class HeribotController:
                     if not self.comenzi_ui.empty():
                         tip_cmd, payload = self.comenzi_ui.get_nowait()
                         if tip_cmd == "STOP":
+                            self.robot.stop()  # oprire fizică imediată
                             if self.mic_activ_event.is_set():
                                 self._vorbeste_simplu("Te ascult!")
                             a_fost_intrerupt = False
@@ -564,6 +577,7 @@ def main():
     controller.gui.show()
     cod = app.exec()
     controller.twin_3d.inchide()
+    controller.robot.inchide()  # oprește robotul fizic și telemetria
     sys.exit(cod)
 
 

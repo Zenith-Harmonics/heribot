@@ -1,0 +1,256 @@
+"""
+robot_hardware.py — Integrarea cu robotul fizic: client HTTP pentru serverul
+ESP32 (vezi firmware/esp32/esp32.ino), care la rândul lui controlează Arduino
+prin UART (firmware/arduino/arduino.ino).
+
+Serverul ESP32 (implicit http://heribot.local, vezi mDNS în firmware) expune:
+    GET /cmd?c=<cod>            comenzi raw către Arduino: F/B/L/R (mișcare),
+                                S (stop), C (reset odometrie), V<viteză> (60-255),
+                                M<metri> (deplasare exactă, ex. M1.5 / M-0.5)
+    GET /move?dir=forward|backward|left|right|stop[&speed=NNN]
+    GET /move?meters=1.5[&speed=NNN]
+    GET /reset                  reset odometrie la 0
+    GET /status                 telemetrie JSON: {robot, distance_m, target_m, speed, state}
+
+Activare prin variabile de mediu (vezi .env.example):
+    HERIBOT_ROBOT=1                 pornește integrarea
+    HERIBOT_ESP32_URL=http://...    adresa serverului ESP32
+
+Demo fără robot fizic (pornește un server mock și trimite comenzi):
+    python -m heribot.robot_hardware
+"""
+
+import threading
+import time
+
+import httpx
+
+from .config import (
+    ESP32_URL,
+    ROBOT_FIZIC_ACTIV,
+    VITEZA_ROBOT,
+    VIRAJ_MS,
+)
+
+# Distanțele pe coridor (în metri, de la intrare) până la fiecare obiectiv,
+# corespunzătoare pozițiilor exponatelor L1..L3 / R1..R3 din muzeu_bucovina.glb.
+DISTANTE_OBIECTIVE = {
+    1: 2.50,
+    2: 2.72,
+    3: 6.00,
+    4: 6.00,
+    5: 9.50,
+    6: 9.50,
+}
+
+
+class RobotFizic:
+    """
+    Client thread-safe pentru robotul fizic (ESP32 → Arduino).
+
+    Parametri:
+        on_log: callback opțional `on_log(expeditor, mesaj, tag)` pentru mesaje
+                (ex. către jurnalul din GUI).
+        activ: dacă False, toate comenzile sunt no-op (mod doar simulare).
+    """
+
+    def __init__(self, on_log=None, activ: bool | None = None):
+        self.on_log = on_log
+        self.activ = ROBOT_FIZIC_ACTIV if activ is None else activ
+        self._baza_url = ESP32_URL.rstrip("/")
+        self._client = httpx.Client(timeout=5.0)
+        self._z_curenta = 0.0  # poziția curentă pe coridor, calculată din comenzi (m)
+        self._lock = threading.Lock()
+        self._telemetrie_event = threading.Event()
+        self._telemetrie_thread: threading.Thread | None = None
+        self._ultima_stare = ""
+
+        if self.activ:
+            ok = self._ping()
+            if ok:
+                self._log("Robot fizic conectat la " + self._baza_url)
+            else:
+                self._log(f"Robotul fizic NU răspunde la {self._baza_url} — comenzile vor fi ignorate (verifică HERIBOT_ESP32_URL).")
+
+    def _log(self, mesaj: str, tag: str = "sys"):
+        if self.on_log:
+            self.on_log("Robot", mesaj, tag)
+
+    # --- Comenzi de bază -------------------------------------------------------
+
+    def cmd(self, cod: str) -> bool:
+        """Trimite un cod raw către Arduino prin ESP32 (/cmd?c=)."""
+        if not self.activ:
+            return False
+        try:
+            r = self._client.get(f"{self._baza_url}/cmd", params={"c": cod})
+            r.raise_for_status()
+            return True
+        except httpx.HTTPError as e:
+            self._log(f"Eroare comandă '{cod}': {e}")
+            return False
+
+    def stop(self) -> bool:
+        """Oprire imediată (S)."""
+        return self.cmd("S")
+
+    def set_viteza(self, viteza: int) -> bool:
+        """Setează viteza (V<60..255>)."""
+        viteza = max(60, min(255, int(viteza)))
+        return self.cmd(f"V{viteza}")
+
+    def reset_odometrie(self) -> bool:
+        """Resetează distanța măsurată la 0 (C)."""
+        ok = self.cmd("C")
+        with self._lock:
+            self._z_curenta = 0.0
+        return ok
+
+    def drive_meters(self, metri: float) -> bool:
+        """Deplasare exactă înainte/înapoi (M<metri>) — blocantă pe Arduino, nu pe noi."""
+        if not self.activ or abs(metri) < 0.01:
+            return False
+        try:
+            r = self._client.get(
+                f"{self._baza_url}/move",
+                params={"meters": f"{metri:.3f}", "speed": VITEZA_ROBOT},
+            )
+            r.raise_for_status()
+            with self._lock:
+                self._z_curenta += metri
+            self._log(f"Deplasare {metri:+.2f} m (poziție curentă ~{self._z_curenta:.2f} m)")
+            return True
+        except httpx.HTTPError as e:
+            self._log(f"Eroare deplasare {metri} m: {e}")
+            return False
+
+    def viraj(self, directie: str, dur_ms: int | None = None):
+        """
+        Viraj la 90°: trimite L/R, așteaptă, apoi S (în thread separat, nu blochează).
+        Arduino are failsafe, dar trimitem S explicit pentru oprire promptă.
+        """
+        if not self.activ:
+            return
+        cod = "L" if directie == "L" else "R"
+        dur = (VIRAJ_MS if dur_ms is None else dur_ms) / 1000.0
+
+        def _executa():
+            self.cmd(cod)
+            time.sleep(dur)
+            self.cmd("S")
+
+        threading.Thread(target=_executa, daemon=True, name="robot-viraj").start()
+
+    # --- Integrare tur muzeal ---------------------------------------------------
+
+    def mergi_la_obiectiv(self, obiectiv: dict, index: int, total: int):
+        """
+        Deplasează robotul fizic la obiectivul curent: distanța rămasă pe coridor
+        + viraj spre partea exponatului. Apelabil din worker thread.
+        """
+        if not self.activ:
+            return
+        id_ob = obiectiv.get("id", 1)
+        if id_ob not in DISTANTE_OBIECTIVE:
+            return
+        with self._lock:
+            delta = DISTANTE_OBIECTIVE[id_ob] - self._z_curenta
+        self.drive_meters(delta)
+        parte = str(obiectiv.get("parte", "")).lower()
+        self.viraj("L" if "stânga" in parte or "stanga" in parte else "R")
+        self._log(f"Merg la obiectivul {id_ob} ({obiectiv.get('nume', '')}, partea {obiectiv.get('parte', '?')})")
+
+    # --- Telemetrie ---------------------------------------------------------------
+
+    def status(self) -> dict | None:
+        """Citește telemetria de la ESP32 (/status); None dacă nu răspunde."""
+        if not self.activ:
+            return None
+        try:
+            r = self._client.get(f"{self._baza_url}/status")
+            r.raise_for_status()
+            return r.json()
+        except (httpx.HTTPError, ValueError):
+            return None
+
+    def porneste_telemetrie(self, interval: float = 1.0):
+        """Pornește un thread care citește /status și raportează schimbările de stare."""
+        if not self.activ or self._telemetrie_thread is not None:
+            return
+
+        def _bucla():
+            while not self._telemetrie_event.is_set():
+                stare = self.status()
+                if stare is not None:
+                    if stare.get("state") != self._ultima_stare:
+                        self._ultima_stare = stare.get("state", "")
+                        self._log(
+                            f"Telemetrie: {stare.get('state')} | distanță {stare.get('distance_m')} m "
+                            f"| țintă {stare.get('target_m')} m | viteză {stare.get('speed')}"
+                        )
+                self._telemetrie_event.wait(interval)
+
+        self._telemetrie_thread = threading.Thread(target=_bucla, daemon=True, name="robot-telemetrie")
+        self._telemetrie_thread.start()
+
+    def opreste_telemetrie(self):
+        self._telemetrie_event.set()
+        if self._telemetrie_thread is not None:
+            self._telemetrie_thread.join(timeout=3)
+            self._telemetrie_thread = None
+
+    def inchide(self):
+        """La închiderea aplicației: oprește robotul și telemetria."""
+        if self.activ:
+            self.stop()
+        self.opreste_telemetrie()
+        self._client.close()
+
+    def _ping(self) -> bool:
+        try:
+            r = self._client.get(f"{self._baza_url}/status", timeout=2.0)
+            return r.status_code == 200
+        except httpx.HTTPError:
+            return False
+
+
+if __name__ == "__main__":
+    # Demo fără hardware: server HTTP mock local + comenzi trimise către el.
+    import json as _json
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+    from urllib.parse import urlparse, parse_qs
+
+    primite = []
+
+    class Mock(BaseHTTPRequestHandler):
+        def do_GET(self):
+            q = parse_qs(urlparse(self.path).query)
+            primite.append(self.path)
+            if self.path.startswith("/status"):
+                body = _json.dumps({"robot": "Heribot", "distance_m": 1.23, "target_m": 2.5, "speed": 160, "state": "IDLE"}).encode()
+            elif self.path.startswith("/cmd") or self.path.startswith("/move") or self.path.startswith("/reset"):
+                body = b'{"ok":true}'
+            else:
+                body = b"{}"
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *a):
+            pass
+
+    server = HTTPServer(("127.0.0.1", 18080), Mock)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+
+    robot = RobotFizic(on_log=lambda e, m, t: print(f"[{e}] {m}"), activ=True)
+    robot._baza_url = "http://127.0.0.1:18080"  # override pentru demo
+    print("status:", robot.status())
+    robot.reset_odometrie()
+    robot.mergi_la_obiectiv({"id": 3, "nume": "Vitrina Marginea", "parte": "Stânga"}, 2, 6)
+    time.sleep(0.8)  # virajul rulează în fundal
+    robot.stop()
+    time.sleep(0.2)
+    robot.inchide()
+    server.shutdown()
+    print("Comenzi primite de mock:", primite)

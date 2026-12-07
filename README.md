@@ -10,7 +10,7 @@ heribot/
 ├── requirements.txt        # versiuni exacte fixate (pip freeze din .venv)
 ├── .env.example            # cheile API (MISTRAL_API_KEY / GEMINI_API_KEY) — .env e ignorat
 ├── models/                 # modelele 3D: muzeu_bucovina.glb, robot_mecanum.glb
-├── firmware/               # firmware Arduino pentru platforma robotică
+├── firmware/               # firmware: ESP32 (server HTTP) + Arduino (motoare)
 └── heribot/                # pachetul aplicației
     ├── __main__.py         # entry point: python -m heribot
     ├── main.py             # controller (worker thread, comenzi vocale/chat)
@@ -19,8 +19,19 @@ heribot/
     ├── ai_client.py        # Mistral (principal) + Gemini (rezervă) / mock local
     ├── audio_engine.py     # TTS (edge-tts, cache) + redare (pygame) + fallback pyttsx3
     ├── obiective.py        # cele 6 obiective ale turului muzeal
+    ├── robot_hardware.py   # client HTTP către ESP32 (robotul fizic)
     └── config.py           # setări și căi
 ```
+
+## Robot fizic (ESP32 → Arduino)
+
+`firmware/esp32/esp32.ino` pornește un server HTTP pe ESP32 (implicit `http://heribot.local`, mDNS), iar `firmware/arduino/arduino.ino` controlează motoarele prin UART. Aplicația se integrează prin `heribot/robot_hardware.py` (`RobotFizic`, client `httpx`):
+
+- la fiecare schimbare de obiectiv (NEXT / NAV) se trimite deplasarea pe coridor (`/move?meters=…`) + virajul spre partea exponatului (`L`/`R`);
+- la STOP / barge-in vocal robotul primește `S` (oprire imediată);
+- telemetria (`/status`: distanță, viteză, stare) este sondată la 1s și afișată în jurnal.
+
+Activare în `.env`: `HERIBOT_ROBOT=1`, `HERIBOT_ESP32_URL=http://<ip-esp32>`. Fără flag, aplicația rulează doar cu simularea (twin 3D), fără hardware. Demo cu server mock: `python -m heribot.robot_hardware`.
 
 ## Instalare și rulare
 
