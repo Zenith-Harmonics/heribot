@@ -30,6 +30,7 @@ class _UIBridge(QObject):
     sig_log = Signal(str, str, str)
     sig_obiectiv = Signal(dict, int, int)
     sig_robot = Signal(bool, bool, str)  # (robot_real, conectat, detaliu)
+    sig_auzit = Signal(str)
     sig_inchide = Signal()
 
 
@@ -244,6 +245,18 @@ class HeribotGUI(QWidget):
         }
     """
 
+    def adauga_detectie_mic(self, text: str):
+        """Afișează în stânga-jos tot ce detectează microfonul (inclusiv în timpul vorbirii robotului)."""
+        self.bridge.sig_auzit.emit(text)
+
+    def _slot_adauga_auzit(self, text: str):
+        if not hasattr(self, "_istoric_mic"):
+            self._istoric_mic: list[str] = []
+        self._istoric_mic.append(text)
+        if len(self._istoric_mic) > 3:
+            self._istoric_mic.pop(0)
+        self.lbl_mic_debug.setText("\n".join(self._istoric_mic))
+
     def __init__(
         self,
         comenzi_ui: queue.Queue,
@@ -288,8 +301,11 @@ class HeribotGUI(QWidget):
         self.bridge.sig_stare.connect(self._slot_seteaza_stare)
         self.bridge.sig_log.connect(self._slot_adauga_log)
         self.bridge.sig_obiectiv.connect(self._slot_actualizeaza_obiectiv)
-        self.bridge.sig_robot.connect(self._slot_stare_robot)
+
         self.bridge.sig_inchide.connect(self.close)
+
+        self.bridge.sig_robot.connect(self._slot_stare_robot)
+        self.bridge.sig_auzit.connect(self._slot_adauga_auzit)  # <-- NOU
 
         # Widget-ul digital twin 3D (OpenGL nativ), încorporat ca tab în interfață
         self.twin_widget = Twin3DWidget()
@@ -451,6 +467,34 @@ class HeribotGUI(QWidget):
 
         ctrl_layout.addStretch()
         left_col.addWidget(ctrl_card)
+
+        ctrl_layout.addStretch()
+        left_col.addWidget(ctrl_card)
+
+        # --- CARD MONITOR MICROFON (STÂNGA JOS) ---
+        mic_mon_card = QFrame()
+        mic_mon_card.setObjectName("Card")
+        mic_mon_layout = QVBoxLayout(mic_mon_card)
+        mic_mon_layout.setContentsMargins(14, 10, 14, 10)
+        mic_mon_layout.setSpacing(4)
+
+        lbl_mon_title = QLabel("🎙️ DETECTAT DE MICROFON (LIVE)")
+        lbl_mon_title.setStyleSheet(
+            "font-size: 10px; font-weight: bold; color: #94A3B8; letter-spacing: 0.4px;"
+        )
+        mic_mon_layout.addWidget(lbl_mon_title)
+
+        self.lbl_mic_debug = QLabel("Aștept sunet...")
+        self.lbl_mic_debug.setWordWrap(True)
+        self.lbl_mic_debug.setStyleSheet(
+            "font-size: 11px; color: #CBD5E1; background-color: #0B1120; "
+            "border: 1px solid #334155; border-radius: 6px; padding: 6px 8px;"
+        )
+        self.lbl_mic_debug.setMinimumHeight(54)
+        self.lbl_mic_debug.setAlignment(Qt.AlignmentFlag.AlignTop | Qt.AlignmentFlag.AlignLeft)
+        mic_mon_layout.addWidget(self.lbl_mic_debug)
+
+        left_col.addWidget(mic_mon_card)
         left_col.addStretch()
 
         splitter.addWidget(sidebar)

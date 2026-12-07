@@ -3,7 +3,7 @@ import os
 MOD_TEST_INITIAL = True
 
 # Provider 1 (Principal): Mistral AI
-MISTRAL_API_KEY = os.environ.get("MISTRAL_API_KEY", "")
+MISTRAL_API_KEY = os.environ.get("MISTRAL_API_KEY", "mstrl_Bznu40PZtoQo4Xl4RcKlWdwjNaQ82vVy_0ESpEo")
 MISTRAL_MODEL = "mistral-small-latest"  # Rapid, ieftin și excelent pe română + tag-uri structurate
 
 # Provider 2 (Rezervă): Google Gemini
@@ -14,9 +14,37 @@ VOCE_GHID = "ro-RO-EmilNeural"
 VOCI_DISPONIBILE = [VOCE_GHID, "ro-RO-AlinaNeural", "ro-RO-EmilNeural"]
 CACHE_DIR = "cache_audio"
 
-CUVINTE_INTRERUPERE = ["stop", "întrebare", "intrebare"]
+CUVINTE_INTRERUPERE = [
+    "stop",
+    "top",
+    "stai",
+    "oprește",
+    "opreste",
+    "întrebare",
+    "intrebare",
+    "întrebări",
+    "intrebari",
+    "observație",
+    "observații",
+    "observatie",
+    "observatii",
+    "ascult",
+    "ascultă",
+]
 # Fraze care pornesc turul (voce sau text în chat) când ghidul așteaptă startul
-COMENZI_START = ["start", "începe", "incepe", "pornim", "hai să mergem", "hai sa mergem", "hai"]
+COMENZI_START = [
+    "start",
+    "star",
+    "stai",
+    "stat",
+    "tart",
+    "începe",
+    "incepe",
+    "pornim",
+    "hai să mergem",
+    "hai sa mergem",
+    "hai",
+]
 COMENZI_NEXT = ["mergem mai departe", "următorul", "urmatorul", "continuă", "continua"]
 COMENZI_STOP_TUR = ["închide", "la revedere", "pa pa"]
 
