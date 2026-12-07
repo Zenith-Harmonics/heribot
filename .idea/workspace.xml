@@ -6,13 +6,8 @@
   <component name="ChangeListManager">
     <list default="true" id="77d38ab5-43a3-4c1d-9b11-c33bfd93c3a4" name="Changes" comment="">
       <change beforePath="$PROJECT_DIR$/.idea/workspace.xml" beforeDir="false" afterPath="$PROJECT_DIR$/.idea/workspace.xml" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/Python/.idea/25h.iml" beforeDir="false" afterPath="$PROJECT_DIR$/Python/.idea/25h.iml" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/Python/.idea/vcs.xml" beforeDir="false" afterPath="$PROJECT_DIR$/Python/.idea/vcs.xml" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/Python/ai_client.py" beforeDir="false" afterPath="$PROJECT_DIR$/Python/ai_client.py" afterDir="false" />
       <change beforePath="$PROJECT_DIR$/Python/audio_engine.py" beforeDir="false" afterPath="$PROJECT_DIR$/Python/audio_engine.py" afterDir="false" />
       <change beforePath="$PROJECT_DIR$/Python/config.py" beforeDir="false" afterPath="$PROJECT_DIR$/Python/config.py" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/Python/gui.py" beforeDir="false" afterPath="$PROJECT_DIR$/Python/gui.py" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/Python/main.py" beforeDir="false" afterPath="$PROJECT_DIR$/Python/main.py" afterDir="false" />
       <change beforePath="$PROJECT_DIR$/Python/obiective.py" beforeDir="false" afterPath="$PROJECT_DIR$/Python/obiective.py" afterDir="false" />
     </list>
     <option name="SHOW_DIALOG" value="false" />
@@ -87,7 +82,7 @@
       <workItem from="1796635551270" duration="8817000" />
       <workItem from="1796644743228" duration="61000" />
       <workItem from="1796644982365" duration="33000" />
-      <workItem from="1796650477675" duration="4385000" />
+      <workItem from="1796650477675" duration="5753000" />
     </task>
     <servers />
   </component>
@@ -98,7 +93,7 @@
     <SUITE FILE_PATH="coverage/heribot$gui.coverage" NAME="gui Coverage Results" MODIFIED="1796654801872" SOURCE_PROVIDER="com.intellij.coverage.DefaultCoverageFileProvider" RUNNER="coverage.py" COVERAGE_BY_TEST_ENABLED="false" COVERAGE_TRACING_ENABLED="false" WORKING_DIRECTORY="$PROJECT_DIR$/Python" />
     <SUITE FILE_PATH="coverage/25h$config.coverage" NAME="config Coverage Results" MODIFIED="1796642205188" SOURCE_PROVIDER="com.intellij.coverage.DefaultCoverageFileProvider" RUNNER="coverage.py" COVERAGE_BY_TEST_ENABLED="false" COVERAGE_TRACING_ENABLED="false" WORKING_DIRECTORY="$PROJECT_DIR$" />
     <SUITE FILE_PATH="coverage/25h$main.coverage" NAME="main Coverage Results" MODIFIED="1796644215544" SOURCE_PROVIDER="com.intellij.coverage.DefaultCoverageFileProvider" RUNNER="coverage.py" COVERAGE_BY_TEST_ENABLED="false" COVERAGE_TRACING_ENABLED="false" WORKING_DIRECTORY="$PROJECT_DIR$" />
-    <SUITE FILE_PATH="coverage/heribot$main.coverage" NAME="main Coverage Results" MODIFIED="1796654805874" SOURCE_PROVIDER="com.intellij.coverage.DefaultCoverageFileProvider" RUNNER="coverage.py" COVERAGE_BY_TEST_ENABLED="false" COVERAGE_TRACING_ENABLED="false" WORKING_DIRECTORY="$PROJECT_DIR$/Python" />
+    <SUITE FILE_PATH="coverage/heribot$main.coverage" NAME="main Coverage Results" MODIFIED="1796655474835" SOURCE_PROVIDER="com.intellij.coverage.DefaultCoverageFileProvider" RUNNER="coverage.py" COVERAGE_BY_TEST_ENABLED="false" COVERAGE_TRACING_ENABLED="false" WORKING_DIRECTORY="$PROJECT_DIR$/Python" />
     <SUITE FILE_PATH="coverage/heribot$config.coverage" NAME="config Coverage Results" MODIFIED="1796652994736" SOURCE_PROVIDER="com.intellij.coverage.DefaultCoverageFileProvider" RUNNER="coverage.py" COVERAGE_BY_TEST_ENABLED="false" COVERAGE_TRACING_ENABLED="false" WORKING_DIRECTORY="$PROJECT_DIR$/Python" />
   </component>
 </project>
