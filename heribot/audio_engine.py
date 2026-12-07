@@ -7,7 +7,7 @@ import hashlib
 import asyncio
 import edge_tts
 import pygame
-from .config import VOCE_GHID, VOCI_DISPONIBILE, CACHE_DIR
+from config import VOCE_GHID, VOCI_DISPONIBILE, CACHE_DIR
 
 try:
     import pyttsx3

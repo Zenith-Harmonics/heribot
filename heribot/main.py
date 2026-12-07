@@ -11,7 +11,7 @@ import speech_recognition as sr
 import sys
 from PySide6.QtWidgets import QApplication
 
-from .config import (
+from config import (
     MOD_TEST_INITIAL,
     MISTRAL_API_KEY,
     GEMINI_API_KEY,
@@ -19,10 +19,10 @@ from .config import (
     COMENZI_NEXT,
     COMENZI_STOP_TUR,
 )
-from .obiective import ManagerTraseu
-from .ai_client import AssistantAI
-from .audio_engine import MotorVocal, TOATE_REPLICILE_CONECTOR
-from .gui import HeribotGUI
+from obiective import ManagerTraseu
+from ai_client import AssistantAI
+from audio_engine import MotorVocal, TOATE_REPLICILE_CONECTOR
+from gui import HeribotGUI
 
 
 def calculeaza_rms(raw_bytes: bytes) -> float:

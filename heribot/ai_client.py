@@ -5,14 +5,14 @@ import httpx
 from typing import Iterator
 from google import genai
 from google.genai import types
-from .config import (
+from config import (
     MISTRAL_API_KEY,
     MISTRAL_MODEL,
     GEMINI_API_KEY,
     GEMINI_MODEL,
     construieste_system_prompt,
 )
-from .obiective import ManagerTraseu
+from obiective import ManagerTraseu
 
 TAG_INTENTIE_PATTERN = re.compile(r"\[\[(NAV|REC|DET|ANS)(?::(\d+))?\]\]")
 

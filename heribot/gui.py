@@ -18,7 +18,7 @@ from PySide6.QtWidgets import (
     QTabWidget,
 )
 
-from .vizualizare_3d import Twin3DWidget
+from vizualizare_3d import Twin3DWidget
 
 
 class _UIBridge(QObject):
