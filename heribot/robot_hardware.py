@@ -52,6 +52,8 @@ DISTANTE_OBIECTIVE = {
 # la ~0.55 unități de perete/exponat, deci ținta maximă e 13.5 unități = 2.025 m reali).
 # Gard-rails: niciodată nu trimitem un delta care ar depăși coridorul.
 CORIDOR_MIN_UNIT = 0.0
+CORIDOR_UNIT = 14.0                      # lungimea coridorului în unități de scenă
+CORIDOR_REAL_M = CORIDOR_UNIT * SCARA_UNITATE_M  # 2.1 m reali — referință absolută pt. peretele din capăt
 CORIDOR_MAX_UNIT = 13.5
 
 
@@ -89,6 +91,9 @@ class RobotFizic:
         self._semn_telemetrie = 1        # +1 robot orientat înainte, -1 după manevră 180°
         self._sens_deplasare = 1         # orientarea curentă a robotului (se inversează la fiecare 180°)
         self._ultima_telemetrie_bruta_m: float | None = None
+        self._slip_ema = 1.0              # factor de alunecare învățat (ground/encodere), EMA
+        self._ultima_comanda_m = 0.0      # ultimul M comandat (m) — pt. măsurarea slip-ului
+        self._poz_inainte_m = None        # poziția absolută (m) înainte de ultimul M
         self._lock = threading.RLock()  # reentrant: drive_meters apelează _pozitie_absoluta_curenta() ținând lock-ul
         self._telemetrie_event = threading.Event()
         self._telemetrie_thread: threading.Thread | None = None
@@ -176,13 +181,19 @@ class RobotFizic:
 
     def drive_meters(self, metri_real: float) -> bool:
         """Deplasare exactă (M<metri>) — ÎN METRI REALI hacia hardware; blocantă pe
-        Arduino, nu pe noi. Poziția internă o ținem în unități de scenă."""
+        Arduino, nu pe noi. Pre-compensăm cu factorul de slip învățat (EMA): dacă roțile
+        alunecă, encoderele văd mai mult decât deplasarea reală, deci comandăm mai puțin.
+        Poziția internă o ținem în unități de scenă."""
         if not self.activ or abs(metri_real) < 0.005:
             return False
+        with self._lock:
+            comandat = metri_real / self._slip_ema
+            self._ultima_comanda_m = comandat
+            self._poz_inainte_m = self._pozitie_absoluta_curenta() * SCARA_UNITATE_M
         try:
             r = self._client.get(
                 f"{self._baza_url}/move",
-                params={"meters": f"{metri_real:.3f}", "speed": VITEZA_ROBOT},
+                params={"meters": f"{comandat:.3f}", "speed": VITEZA_ROBOT},
             )
             r.raise_for_status()
             with self._lock:
@@ -282,6 +293,49 @@ class RobotFizic:
         if fc and fc > 0:
             self._log(f"Viraj spre exponat: front_cm={fc:.1f} cm (țintă ~{self.FRONT_CM_ASTEPTAT:.1f} cm)")
 
+    def _corecteaza_poz_absoluta(self):
+        """
+        Corecție ABSOLUTĂ după oprire, doar din semnale existente (fără senzori noi):
+        front_cm măsoară distanța până la peretele din capătul coridorului (lungime
+        cunoscută CORIDOR_REAL_M). Față înăuntru: poz = coridor − front; față spre
+        intrare: pos = front. Corectăm baza absolută și învățăm factorul de slip (EMA)
+        pentru a pre-compensa următoarea deplasare M.
+        """
+        st = self.status()
+        if not st:
+            return
+        fc = st.get("front_cm", -1)
+        with self._lock:
+            if fc is None or not (5 < fc < 250):
+                return
+            if self._sens_deplasare == 1:   # orientat spre interiorul coridorului
+                poz_m = CORIDOR_REAL_M - fc / 100.0
+            else:                             # orientat spre intrare
+                poz_m = fc / 100.0
+            poz_unit = poz_m / SCARA_UNITATE_M
+            # estimarea curentă din telemetrie (NU câmpul vechi — poate fi dinainte de M)
+            bruta = float(st.get("distance_m", 0.0))
+            estimat = self._baza_absoluta + self._semn_telemetrie * bruta / SCARA_UNITATE_M
+            corectie = poz_unit - estimat
+            if abs(corectie) <= 0.03:
+                return
+            self._baza_absoluta += corectie
+            self._distanta_telemetrie = poz_unit
+            self._ultima_telemetrie_bruta_m = bruta
+            # slip învățat: deplasare reală (din perete) vs comandată la ultimul M
+            if self._poz_inainte_m is not None and abs(self._ultima_comanda_m) > 0.05:
+                deplasare_reala = (poz_m - self._poz_inainte_m) * self._sens_deplasare
+                slip = deplasare_reala / self._ultima_comanda_m
+                if 0.5 < slip < 1.5:
+                    self._slip_ema = 0.7 * self._slip_ema + 0.3 * slip
+                    self._log(f"Slip măsurat {slip:.2f} (EMA {self._slip_ema:.2f}) — următoarea M pre-compensată")
+            self._log(f"Corecție poziție din perete: {corectie:+.2f} unități (front_cm={fc:.0f} cm)")
+            if self.on_pozitie:
+                try:
+                    self.on_pozitie(self._distanta_telemetrie, st.get("state", ""), st.get("event", ""), st.get("heading_deg"))
+                except Exception:
+                    pass
+
     def _asteapta_idle(self, timeout: float = 6.0) -> bool:
         """Așteaptă ca robotul să revină în IDLE după o manevră (poll /status)."""
         t0 = time.time()
@@ -333,9 +387,12 @@ class RobotFizic:
             self.intoarcere_180()  # blocantă, secvențială: 2×90° cu așteptare între ele
             self.drive_meters(abs(delta_limitat) * SCARA_UNITATE_M)
             self._asteapta_idle(15.0)  # așteaptă ajungerea la țintă (TARGET_REACHED)
+            self._corecteaza_poz_absoluta()  # față spre intrare: front_cm = poziția absolută
             self.intoarcere_180()  # rotire înapoi la orientarea inițială
         else:
             self.drive_meters(delta_limitat * SCARA_UNITATE_M)  # unități -> metri reali
+            self._asteapta_idle(15.0)
+        self._corecteaza_poz_absoluta()  # corecție absolută din perete înainte de viraj
         parte = str(obiectiv.get("parte", "")).lower()
         directie = "L" if "stânga" in parte or "stanga" in parte else "R"
         self.viraj_precis(directie)  # viraj 90° + corecție cu senzorul frontal
