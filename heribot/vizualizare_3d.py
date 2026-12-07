@@ -49,20 +49,6 @@ from .config import CALE_RADACINA_PROIECT
 CALE_MUZEU = os.path.join(CALE_RADACINA_PROIECT, "models", "muzeu_bucovina.glb")
 CALE_ROBOT = os.path.join(CALE_RADACINA_PROIECT, "models", "robot_mecanum.glb")
 
-# Aceleași culori de stare ca în gui.py
-CULORI_STARE = {
-    "INIT": (0.984, 0.749, 0.141),
-    "CALIBRARE": (0.984, 0.749, 0.141),
-    "ASCULTA": (0.204, 0.827, 0.600),
-    "CAPTEAZA_VOCE": (0.639, 0.898, 0.208),
-    "PROCESEAZA": (0.984, 0.749, 0.141),
-    "VORBESTE": (0.220, 0.745, 0.973),
-    "INTRERUPT": (0.973, 0.443, 0.443),
-    "MUT": (0.392, 0.455, 0.545),
-    "ASTEAPTA_START": (0.663, 0.510, 0.976),
-    "DEPLASARE": (1.0, 0.55, 0.24),
-}
-
 # Ordinea obiectivelor din tur (oglindă din obiective.py): id -> (prefix exponat, parte)
 ORDINE_OBIECTIVE = {
     1: ("L1", "Stânga"),
@@ -76,7 +62,6 @@ ORDINE_OBIECTIVE = {
 DISTANTA_ANCHORA = 0.55   # la ce distanță de perete se oprește robotul (m)
 CULOARE_MARCAJ = (0.05, 0.60, 0.95)
 ALPHA_STICLA = 0.22       # transparența vitrinelor
-Z_BALIZA = 0.45
 
 # Pozițiile luminilor punctiforme din tavan, după luminile Point_* din model
 # (coordonate trimesh: y în sus, coridorul spre -Z)
@@ -485,7 +470,6 @@ class Twin3DWidget(QOpenGLWidget):
             m = cilindru.copy()
             m.apply_translation([poz[0], 0.01, poz[2]])
             self.marcaje.append((m, CULOARE_MARCAJ, 1.0))
-        self.baliza_mesh = trimesh.creation.icosphere(subdivisions=2, radius=0.06)
 
         # ținta inițială = primul obiectiv
         if self._ancore:
@@ -507,7 +491,6 @@ class Twin3DWidget(QOpenGLWidget):
         self._gl_sticle = [self._upload(m, c, ALPHA_STICLA) for m, c in self.sticle_muzeu]
         self._gl_robot = [self._upload(m, c, 1.0) for m, c, _ in self.meshuri_robot]
         self._gl_marcaje = [self._upload(m, c, a) for m, c, a in self.marcaje]
-        self._gl_baliza = self._upload(self.baliza_mesh, (1.0, 0.55, 0.1), 1.0)
 
     def _upload(self, mesh, culoare, alpha) -> MeshGL:
         mg = MeshGL(mesh, culoare, alpha)
@@ -554,8 +537,6 @@ class Twin3DWidget(QOpenGLWidget):
 
     def paintGL(self):
         with self._lock:
-            stare = self._stare
-            nivel = self._nivel
             camera_mod = self._camera
             tinta_poz = None if self._tinta_poz is None else self._tinta_poz.copy()
             tinta_rot = self._tinta_rot
@@ -589,13 +570,6 @@ class Twin3DWidget(QOpenGLWidget):
         model_robot = self._matrice_robot()
         for mg in self._gl_robot:
             mg.draw(self.program, model_robot, view, proj)
-
-        # Baliza: culoare după stare, puls pe nivel audio
-        culoare = CULORI_STARE.get(stare, CULORI_STARE["INIT"])
-        self._gl_baliza.culoare = culoare
-        puls = 1.0 + nivel * 1.2 if stare in ("CAPTEAZA_VOCE", "VORBESTE") else 1.0
-        model_baliza = model_robot @ translatie(0.0, Z_BALIZA, 0.0) @ np.diag([puls, puls, puls, 1.0]).astype(np.float32)
-        self._gl_baliza.draw(self.program, model_baliza, view, proj)
 
         # Sticla (vitrine): transparență, după opace, sortată de la depărtare spre cameră
         GL.glEnable(GL.GL_BLEND)
