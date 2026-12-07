@@ -1,4 +1,5 @@
 import os
+import shutil
 
 # True  = Răspunsuri locale (fără cheie API / fără consum de cotă)
 # False = Conectat la Gemini API real
@@ -22,3 +23,19 @@ Reguli:
 - Folosește informațiile de referință primite despre obiectivul curent pentru a răspunde precis.
 - Dacă ești întrebat despre tine, prezintă-te ca "heribot", un ghid digital montat pe o platformă robotică Arduino.
 """
+
+# --- Digital twin 3D (Blender) ---
+# Scena twin-ului este construită din modelele din ../models cu scriptul
+# ../blender/mediu_3d.py și salvată ca heribot_digital_twin.blend.
+CALE_RADACINA_PROIECT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+CALE_BLENDER = os.path.join(CALE_RADACINA_PROIECT, "blender")
+CALE_BLEND_3D = os.path.join(CALE_BLENDER, "heribot_digital_twin.blend")
+CALE_SCRIPT_LIVE_3D = os.path.join(CALE_BLENDER, "twin_live.py")
+CALE_PREVIEW_3D = os.path.join(CALE_BLENDER, "randari", "preview.png")
+PORT_TWIN_3D = 9877  # port TCP local pentru stream-ul live al twin-ului (Blender)
+COMANDA_BLENDER = shutil.which("blender") or "blender"
+
+# Vizualizare 3D nativă în PySide6 (QOpenGLWidget) — fereastră separată, fără stream de frame-uri
+CALE_SCRIPT_VIZ_3D = os.path.join(os.path.dirname(os.path.abspath(__file__)), "vizualizare_3d.py")
+PORT_VIZ_3D = 9878
+MOD_TWIN_3D = "qt"  # "qt" = PySide6 nativ (implicit) | "blender" = stream de frame-uri în tab-ul din GUI

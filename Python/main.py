@@ -17,6 +17,7 @@ from config import (
 from obiective import ManagerTraseu
 from ai_client import AssistantAI
 from audio_engine import MotorVocal
+from digital_twin import DigitalTwin3D
 from gui import HeribotGUI
 
 
@@ -58,6 +59,20 @@ class HeribotController:
         )
 
         self.gui.actualizeaza_obiectiv(
+            self.traseu.obtine_curent(),
+            self.traseu.index_curent,
+            self.traseu.total,
+        )
+
+        # Digital twin 3D live: proces Blender în fundal, frame-uri streamate în tab-ul „MUZEU 3D”
+        self.twin_3d = DigitalTwin3D(
+            on_log=self.gui.adauga_log,
+            on_frame=self.gui.afiseaza_frame_3d,
+        )
+        # GUI-ul transmite starea curentă (și nivelul audio) către twin-ul 3D
+        self.gui.on_stare_3d = self.twin_3d.seteaza_stare
+        self.gui.on_camera_3d = self.twin_3d.seteaza_camera
+        self.twin_3d.actualizeaza_obiectiv(
             self.traseu.obtine_curent(),
             self.traseu.index_curent,
             self.traseu.total,
@@ -268,7 +283,7 @@ class HeribotController:
                     )
             else:
                 frames.append(buffer)
-                self.gui.nivel_audio = nivel_norm
+                self.gui.seteaza_nivel_audio(nivel_norm)
 
                 if energia > prag:
                     timp_liniste = 0.0
@@ -288,6 +303,9 @@ class HeribotController:
         urmatorul = self.traseu.trece_la_urmatorul()
         if urmatorul:
             self.gui.actualizeaza_obiectiv(
+                urmatorul, self.traseu.index_curent, self.traseu.total
+            )
+            self.twin_3d.actualizeaza_obiectiv(
                 urmatorul, self.traseu.index_curent, self.traseu.total
             )
             self.gui.adauga_log(
@@ -431,3 +449,4 @@ if __name__ == "__main__":
     root = tk.Tk()
     app = HeribotController(root)
     root.mainloop()
+    app.twin_3d.inchide()
