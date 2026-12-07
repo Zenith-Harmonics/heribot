@@ -106,6 +106,15 @@ def rot_y(grad: float) -> np.ndarray:
     return m
 
 
+def rot_x(grad: float) -> np.ndarray:
+    r = math.radians(grad)
+    c, s = math.cos(r), math.sin(r)
+    m = np.eye(4, dtype=np.float32)
+    m[1, 1], m[1, 2] = c, -s
+    m[2, 1], m[2, 2] = s, c
+    return m
+
+
 def perspectiva(fovy: float, aspect: float, aproape: float, departe: float) -> np.ndarray:
     t = 1.0 / math.tan(math.radians(fovy) / 2.0)
     m = np.zeros((4, 4), dtype=np.float32)
@@ -199,7 +208,9 @@ def calculeaza_ancore(scena) -> dict:
         centru = (grupuri[prefix]["min"] + grupuri[prefix]["max"]) / 2
         semn = 1.0 if centru[0] > 0 else -1.0
         pozitie = (semn * DISTANTA_ANCHORA, 0.0, float(centru[2]))
-        rotatie = 90.0 if parte == "Stânga" else -90.0
+        # robotul e răsturnat la încărcare (vezi _incarca_modele), deci „înainte” e +Z:
+        # unghiurile de orientare sunt negate față de convenția inițială
+        rotatie = -90.0 if parte == "Stânga" else 90.0
         ancore[id_ob] = (pozitie, rotatie)
     return ancore
 
@@ -431,6 +442,17 @@ class Twin3DWidget(QOpenGLWidget):
                 self.meshuri_muzeu.append((mesh, culoare))
 
         self.meshuri_robot = incarca_meshuri_din_glb(CALE_ROBOT)
+
+        # Modelul robotului din glTF are corpul sub axa roților (capul în jos în
+        # convenția Y-up): îl răsturnăm 180° în jurul axei X prin centrul lui,
+        # ca să stea pe roți. (Axele roților sunt pe X, deci direcția înainte
+        # se inversează: unghiurile ancorelor sunt negate mai jos.)
+        toate = trimesh.util.concatenate([m for m, _, _ in self.meshuri_robot])
+        minime, maxime = toate.bounds
+        centru = (minime + maxime) / 2
+        matrice_rasturnare = translatie(*centru) @ rot_x(180.0) @ translatie(*(-centru))
+        for mesh, _, _ in self.meshuri_robot:
+            mesh.apply_transform(matrice_rasturnare)
 
         # Centrul robotului în spațiul local (ca să-l așezăm cu centrul pe poziția curentă)
         toate = trimesh.util.concatenate([m for m, _, _ in self.meshuri_robot])
