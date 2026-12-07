@@ -27,6 +27,7 @@ class _UIBridge(QObject):
     sig_stare = Signal(str, str, str, float)
     sig_log = Signal(str, str, str)
     sig_obiectiv = Signal(dict, int, int)
+    sig_robot = Signal(bool, bool, str)  # (robot_real, conectat, detaliu)
     sig_inchide = Signal()
 
 
@@ -249,8 +250,10 @@ class HeribotGUI(QWidget):
         on_opreste_audio_fn,
         on_comuta_mod_fn,
         on_toggle_mic_fn,
+        on_comuta_robot_fn=None,
         mod_test_initial: bool = True,
         mic_activ_initial: bool = True,
+        robot_real_initial: bool = True,
         on_stare_3d_fn=None,
     ):
         super().__init__()
@@ -260,6 +263,8 @@ class HeribotGUI(QWidget):
         self.on_opreste_audio = on_opreste_audio_fn
         self.on_comuta_mod = on_comuta_mod_fn
         self.on_toggle_mic = on_toggle_mic_fn
+        self.on_comuta_robot = on_comuta_robot_fn
+        self.robot_real = robot_real_initial  # True = robot fizic, False = simulare
         # Callback către digital twin-ul 3D live (setat de controller după creare)
         self.on_stare_3d = on_stare_3d_fn
 
@@ -281,6 +286,7 @@ class HeribotGUI(QWidget):
         self.bridge.sig_stare.connect(self._slot_seteaza_stare)
         self.bridge.sig_log.connect(self._slot_adauga_log)
         self.bridge.sig_obiectiv.connect(self._slot_actualizeaza_obiectiv)
+        self.bridge.sig_robot.connect(self._slot_stare_robot)
         self.bridge.sig_inchide.connect(self.close)
 
         # Widget-ul digital twin 3D (OpenGL nativ), încorporat ca tab în interfață
@@ -330,6 +336,18 @@ class HeribotGUI(QWidget):
         self.btn_mod.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_mod.clicked.connect(self._click_comuta_mod)
         header_layout.addWidget(self.btn_mod)
+
+        # Indicator stare conexiune robot fizic (actualizat de controller prin semnal)
+        self.lbl_robot = QLabel()
+        self.lbl_robot.setStyleSheet("font-size: 12px; font-weight: bold; color: #94A3B8; padding: 0 6px;")
+        header_layout.addWidget(self.lbl_robot)
+
+        # Toggle robot real ↔ simulare
+        self.btn_robot = QPushButton()
+        self.btn_robot.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_robot.setToolTip("Comută între robotul fizic (ESP32) și modul simulare")
+        self.btn_robot.clicked.connect(self._click_comuta_robot)
+        header_layout.addWidget(self.btn_robot)
 
         root_layout.addWidget(header)
 
@@ -554,6 +572,8 @@ class HeribotGUI(QWidget):
 
         self._actualizeaza_stil_butoane_mod()
         self._actualizeaza_stil_butoane_mic()
+        self._actualizeaza_stil_buton_robot()
+        self._slot_stare_robot(self.robot_real, False, "verificare conexiune...")
 
     def _click_camera_3d(self):
         """Comută camera twin-ului între urmărire robot și vedere de ansamblu."""
@@ -675,6 +695,37 @@ class HeribotGUI(QWidget):
     def _click_comuta_mod(self):
         self.mod_test = self.on_comuta_mod()
         self._actualizeaza_stil_butoane_mod()
+
+    # --------------------------------------------------------------------------
+    # ROBOT FIZIC ↔ SIMULARE
+    # --------------------------------------------------------------------------
+    def seteaza_stare_robot(self, robot_real: bool, conectat: bool, detaliu: str = ""):
+        """Apelabil din worker thread — marchează în header dacă robotul fizic răspunde."""
+        self.bridge.sig_robot.emit(robot_real, conectat, detaliu)
+
+    def _slot_stare_robot(self, robot_real: bool, conectat: bool, detaliu: str):
+        if not robot_real:
+            self.lbl_robot.setText("🖥️ ROBOT: SIMULARE")
+            self.lbl_robot.setStyleSheet("font-size: 12px; font-weight: bold; color: #94A3B8; padding: 0 6px;")
+        elif conectat:
+            self.lbl_robot.setText(f"🤖 ● conectat{detaliu}")
+            self.lbl_robot.setStyleSheet("font-size: 12px; font-weight: bold; color: #34D399; padding: 0 6px;")
+        else:
+            self.lbl_robot.setText("🤖 ○ deconectat")
+            self.lbl_robot.setStyleSheet("font-size: 12px; font-weight: bold; color: #F87171; padding: 0 6px;")
+
+    def _actualizeaza_stil_buton_robot(self):
+        if self.robot_real:
+            self.btn_robot.setText("🤖 ROBOT: REAL")
+            self.btn_robot.setStyleSheet("background-color: #38BDF8; color: #0F172A; padding: 7px 14px;")
+        else:
+            self.btn_robot.setText("🖥️ ROBOT: SIMULARE")
+            self.btn_robot.setStyleSheet("background-color: #475569; color: #F8FAFC; padding: 7px 14px;")
+
+    def _click_comuta_robot(self):
+        if self.on_comuta_robot is not None:
+            self.robot_real = self.on_comuta_robot()
+            self._actualizeaza_stil_buton_robot()
 
     def _click_toggle_mic(self):
         self.mic_activ = self.on_toggle_mic()

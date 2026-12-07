@@ -47,9 +47,11 @@ REGULI DE PRIORITIZARE ȘI NATURALEȚE:
 CALE_RADACINA_PROIECT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 # --- Robot fizic (ESP32 → Arduino), vezi firmware/ ---
-# HERIBOT_ROBOT=1 activează trimiterea comenzilor către robotul fizic;
+# Implicit aplicația pornește în modul ROBOT REAL (nu poate porni turul fără robot
+# conectat); comutarea pe SIMULARE se face din toggle-ul din headerul GUI sau
+# setând HERIBOT_ROBOT=0 în mediu (utile la dezvoltare fără hardware).
 # HERIBOT_ESP32_URL = adresa serverului ESP32 (implicit mDNS: http://heribot.local)
-ROBOT_FIZIC_ACTIV = os.environ.get("HERIBOT_ROBOT", "0") == "1"
+ROBOT_FIZIC_ACTIV = os.environ.get("HERIBOT_ROBOT", "1") == "1"
 ESP32_URL = os.environ.get("HERIBOT_ESP32_URL", "http://heribot.local")
 VITEZA_ROBOT = int(os.environ.get("HERIBOT_ROBOT_VITEZA", "160"))      # 60..255
 VIRAJ_MS = int(os.environ.get("HERIBOT_ROBOT_VIRAJ_MS", "600"))         # durată viraj 90°

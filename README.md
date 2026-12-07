@@ -31,7 +31,7 @@ heribot/
 - la STOP / barge-in vocal robotul primește `S` (oprire imediată);
 - telemetria (`/status`: distanță, viteză, stare) este sondată la 1s și afișată în jurnal.
 
-Activare în `.env`: `HERIBOT_ROBOT=1`, `HERIBOT_ESP32_URL=http://<ip-esp32>`. Fără flag, aplicația rulează doar cu simularea (twin 3D), fără hardware. Demo cu server mock: `python -m heribot.robot_hardware`.
+**Mod implicit: ROBOT REAL.** În headerul GUI apar un indicator de conexiune (`🤖 ● conectat` / `🤖 ○ deconectat` / `🖥️ SIMULARE`, sondat la 2s) și un toggle 🤖 ROBOT: REAL ↔ SIMULARE. În mod real, turul **nu pornește** (nici vocal, nici din UI) până când ESP32 nu răspunde la `/status`; în mod simulare robotul fizic nu este atins, doar twin-ul 3D. Setări în `.env`: `HERIBOT_ROBOT=1` (implicit; `0` = pornește direct în simulare), `HERIBOT_ESP32_URL=http://<ip-esp32>`. Demo cu server mock: `python -m heribot.robot_hardware`.
 
 ### Localizare, navigație și sincronizare
 

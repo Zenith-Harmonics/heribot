@@ -5,7 +5,6 @@ import queue
 import struct
 import threading
 import re
-import tkinter as tk
 from typing import Iterable
 import speech_recognition as sr
 import sys
@@ -19,6 +18,8 @@ from .config import (
     COMENZI_NEXT,
     COMENZI_STOP_TUR,
     COMENZI_START,
+    ROBOT_FIZIC_ACTIV,
+    ESP32_URL,
 )
 from .obiective import ManagerTraseu
 from .ai_client import AssistantAI
@@ -50,6 +51,10 @@ class HeribotController:
         self.mic_activ_event.set()
         self.necesita_recalibrare = False
 
+        # Modul implicit: ROBOT REAL (turul nu pornește fără robot conectat);
+        # comutarea pe SIMULARE se face din toggle-ul din headerul GUI.
+        self.robot_real = ROBOT_FIZIC_ACTIV
+
         self.gui = HeribotGUI(
             comenzi_ui=self.comenzi_ui,
             oprire_voce_event=self.oprire_voce_event,
@@ -57,8 +62,10 @@ class HeribotController:
             on_opreste_audio_fn=self.motor_vocal.opreste,
             on_comuta_mod_fn=self._comuta_mod_ai,
             on_toggle_mic_fn=self._toggle_microfon,
+            on_comuta_robot_fn=self._comuta_robot,
             mod_test_initial=self.ai.mod_test,
             mic_activ_initial=True,
+            robot_real_initial=self.robot_real,
         )
 
         self.gui.actualizeaza_obiectiv(
@@ -76,15 +83,77 @@ class HeribotController:
             self.traseu.total,
         )
 
-        # Robot fizic (ESP32 → Arduino): activ doar dacă HERIBOT_ROBOT=1 în mediu.
-        # La pornire resetăm odometria și începem să citim telemetria; deplasarea
-        # propriu-zisă se trimite la fiecare schimbare de obiectiv (NEXT / NAV).
-        self.robot = RobotFizic(on_log=self.gui.adauga_log, on_pozitie=self._on_robot_telemetrie)
+        # Robot fizic (ESP32 → Arduino): activ în modul ROBOT REAL (implicit).
+        # La pornire resetăm odometria și începem telemetria + monitorizarea
+        # conexiunii; deplasarea propriu-zisă se trimite la fiecare schimbare de
+        # obiectiv (NEXT / NAV).
+        self.robot = RobotFizic(
+            on_log=self.gui.adauga_log,
+            on_pozitie=self._on_robot_telemetrie,
+            activ=self.robot_real,
+        )
+        self._robot_conectat_ultim: bool | None = None
         if self.robot.activ:
             self.robot.reset_odometrie()
             self.robot.porneste_telemetrie()
-
+        self.gui.seteaza_stare_robot(
+            self.robot_real, self.robot.conectat, f" ({self.robot.adresa})" if self.robot_real else ""
+        )
+        threading.Thread(target=self._bucla_conexiune_robot, daemon=True, name="robot-conexiune").start()
         threading.Thread(target=self._worker_principal, daemon=True).start()
+
+    def _comuta_robot(self) -> bool:
+        """
+        Toggle din GUI între robot real și simulare. Returnează noul mod
+        (True = robot real). În mod real, turul poate porni doar dacă ESP32 răspunde.
+        """
+        self.robot_real = not self.robot_real
+        conectat = self.robot.seteaza_activ(self.robot_real)
+        if self.robot_real:
+            if conectat:
+                self.robot.reset_odometrie()
+                self.robot.porneste_telemetrie()
+            self.gui.seteaza_stare_robot(True, conectat, f" ({self.robot.adresa})")
+            self.gui.adauga_log(
+                "Sistem",
+                f"Mod ROBOT REAL — {'conectat la ' + self.robot.adresa if conectat else 'NU răspunde la ' + self.robot.adresa + ' (turul nu va porni până nu se conectează)'}",
+                "sys",
+            )
+        else:
+            self.gui.seteaza_stare_robot(False, False, "")
+            self.gui.adauga_log("Sistem", "Mod SIMULARE — robotul fizic nu este folosit, doar twin-ul 3D.", "sys")
+        return self.robot_real
+
+    def _bucla_conexiune_robot(self):
+        """Thread care verifică periodic dacă robotul fizic răspunde și afișează în header."""
+        while not self.inchide_app_event.is_set():
+            if self.robot_real and self.robot.activ:
+                conectat = self.robot.este_conectat()
+                if conectat != self._robot_conectat_ultim:
+                    self._robot_conectat_ultim = conectat
+                    self.gui.seteaza_stare_robot(True, conectat, f" ({self.robot.adresa})")
+                    self.gui.adauga_log(
+                        "Sistem",
+                        f"Robot fizic {'conectat la ' + self.robot.adresa if conectat else 'deconectat de la ' + self.robot.adresa}",
+                        "sys",
+                    )
+            time.sleep(2.0)
+
+    def _poate_porni_turul(self) -> bool:
+        """Poarta de start: în mod ROBOT REAL, turul pornește doar cu robotul conectat."""
+        if self.robot_real and not self.robot.este_conectat():
+            self.gui.adauga_log(
+                "Sistem",
+                f"Robotul fizic NU răspunde la {ESP32_URL} — pornește robotul sau comută pe SIMULARE (butonul 🤖 din header), apoi apasă START.",
+                "sys",
+            )
+            self.gui.seteaza_stare(
+                "ASTEAPTA_START",
+                "▶️ ASTEAPT STARTUL TURULUI",
+                f"🤖 robot deconectat ({self.robot.adresa}) — comută pe SIMULARE sau conectează robotul",
+            )
+            return False
+        return True
 
     def _on_robot_telemetrie(self, distanta_m: float, stare_robot: str):
         """
@@ -492,6 +561,8 @@ class HeribotController:
             while not self.comenzi_ui.empty():
                 tip_cmd, _payload = self.comenzi_ui.get_nowait()
                 if tip_cmd == "START":
+                    if not self._poate_porni_turul():
+                        continue  # robot real deconectat — rămânem în așteptare
                     self.gui.adauga_log("Sistem", "Tur pornit din interfață.", "sys")
                     return True
             if self.mic_activ_event.is_set() and source is not None:
@@ -500,6 +571,8 @@ class HeribotController:
                     text = recognizer.recognize_google(audio, language="ro-RO").lower()
                     if any(cuv in text for cuv in COMENZI_START):
                         self.gui.adauga_log("Vizitator", text, "user")
+                        if not self._poate_porni_turul():
+                            continue  # robot real deconectat — rămânem în așteptare
                         self.gui.adauga_log("Sistem", "Tur pornit vocal.", "sys")
                         return True
                 except (sr.WaitTimeoutError, sr.UnknownValueError):

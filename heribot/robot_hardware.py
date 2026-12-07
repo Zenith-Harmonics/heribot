@@ -63,6 +63,7 @@ class RobotFizic:
         self.on_log = on_log
         self.on_pozitie = on_pozitie
         self.activ = ROBOT_FIZIC_ACTIV if activ is None else activ
+        self.conectat = False  # actualizat de _ping / este_conectat / bucla de telemetrie
         self._baza_url = ESP32_URL.rstrip("/")
         self._client = httpx.Client(timeout=5.0)
         self._z_curenta = 0.0  # poziția curentă pe coridor, calculată din comenzi (m)
@@ -73,11 +74,37 @@ class RobotFizic:
         self._ultima_stare = ""
 
         if self.activ:
-            ok = self._ping()
-            if ok:
+            self.conectat = self._ping()
+            if self.conectat:
                 self._log("Robot fizic conectat la " + self._baza_url)
             else:
                 self._log(f"Robotul fizic NU răspunde la {self._baza_url} — comenzile vor fi ignorate (verifică HERIBOT_ESP32_URL).")
+
+    def seteaza_activ(self, activ: bool) -> bool:
+        """
+        Comută la runtime între robot real (True) și mod simulare (False).
+        Returnează True dacă robotul fizic răspunde (doar în modul real).
+        """
+        with self._lock:
+            self.activ = activ
+        if not activ:
+            self.conectat = False
+            self.opreste_telemetrie()
+            return False
+        self.conectat = self._ping()
+        if self.conectat:
+            self._log("Robot fizic conectat la " + self._baza_url)
+        else:
+            self._log(f"Robotul fizic NU răspunde la {self._baza_url}.")
+        return self.conectat
+
+    def este_conectat(self) -> bool:
+        """Ping rapid către /status; actualizează și flag-ul `conectat`."""
+        if not self.activ:
+            self.conectat = False
+            return False
+        self.conectat = self._ping()
+        return self.conectat
 
     def _log(self, mesaj: str, tag: str = "sys"):
         if self.on_log:
@@ -191,6 +218,7 @@ class RobotFizic:
         def _bucla():
             while not self._telemetrie_event.is_set():
                 stare = self.status()
+                self.conectat = stare is not None
                 if stare is not None:
                     self._distanta_telemetrie = float(stare.get("distance_m", 0.0))
                     if self.on_pozitie:
@@ -228,6 +256,10 @@ class RobotFizic:
             return r.status_code == 200
         except httpx.HTTPError:
             return False
+
+    @property
+    def adresa(self) -> str:
+        return self._baza_url
 
 
 if __name__ == "__main__":
