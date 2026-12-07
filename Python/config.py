@@ -1,5 +1,4 @@
 import os
-import shutil
 
 MOD_TEST_INITIAL = True
 
@@ -41,15 +40,6 @@ REGULI DE PRIORITIZARE ȘI NATURALEȚE:
 - STIL DE PREZENTATOR: Vorbește natural, cald, la persoana I ("eu", "admirăm", "îți recomand"), maxim 2-3 propoziții scurte și clare, fără formatări Markdown (*, #).
 """
 
-# --- Digital twin 3D ---
-# Vizualizare nativă PySide6 (implicit) sau stream de frame-uri din Blender.
+# --- Digital twin 3D (PySide6 nativ, încorporat în GUI) ---
+# Rădăcina proiectului, folosită de vizualizare_3d.py pentru a găsi modelele din models/
 CALE_RADACINA_PROIECT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-CALE_BLENDER = os.path.join(CALE_RADACINA_PROIECT, "blender")
-CALE_SCRIPT_LIVE_3D = os.path.join(CALE_BLENDER, "twin_live.py")
-CALE_PREVIEW_3D = os.path.join(CALE_BLENDER, "randari", "preview.png")
-PORT_TWIN_3D = 9877  # port TCP local pentru stream-ul live al twin-ului (Blender)
-COMANDA_BLENDER = shutil.which("blender") or "blender"
-
-CALE_SCRIPT_VIZ_3D = os.path.join(os.path.dirname(os.path.abspath(__file__)), "vizualizare_3d.py")
-PORT_VIZ_3D = 9878
-MOD_TWIN_3D = "qt"  # "qt" = PySide6 nativ (implicit) | "blender" = stream de frame-uri

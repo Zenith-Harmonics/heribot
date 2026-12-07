@@ -6,7 +6,7 @@ QOpenGLWidget (60 fps pe GPU, 30+ și pe randare software). Widget-ul poate fi:
 
   - încorporat direct în GUI-ul aplicației (folosit așa în gui.py, tab-ul „Muzeu 3D”);
   - rulat standalone într-o fereastră proprie, caz în care primește starea live
-    prin socket TCP, același protocol JSON ca `blender/twin_live.py`:
+    prin socket TCP (mesaje JSON, câte unul pe linie):
 
         {"tip": "stare",   "stare": "VORBESTE", "nivel": 0.7}
         {"tip": "obiectiv", "id": 3}
@@ -571,7 +571,7 @@ class Twin3DWidget(QOpenGLWidget):
         self._frame_count += 1
 
 
-# --- Server socket standalone (același protocol ca blender/twin_live.py) -----------
+# --- Server socket standalone (mesaje JSON, câte unul pe linie) --------------------
 
 
 def porneste_server_socket(port: int, widget: Twin3DWidget, oprit: threading.Event):
