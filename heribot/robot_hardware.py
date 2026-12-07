@@ -245,6 +245,43 @@ class RobotFizic:
 
     # --- Integrare tur muzeal ---------------------------------------------------
 
+    # La virajul spre exponat, robotul trebuie să ajungă la ~DISTANTA_ANCHORA de perete.
+    # În metri reali: 0.55 unități * SCARA = ~8 cm — folosit ca referință pentru front_cm.
+    FRONT_CM_ASTEPTAT = 0.55 * SCARA_UNITATE_M * 100.0
+
+    def viraj_precis(self, directie: str, tol_cm: float = 4.0):
+        """
+        Viraj 90° spre exponat cu corecție closed-loop DIN APLICAȚIE (fără firmware nou):
+        1) viraj bulk calibrat (viraj()); 2) dacă știm că trebuie să fim la ~FRONT_CM_ASTEPTAT
+        de perete, măsurăm front_cm din telemetrie și corectăm cu pași mici până intră
+        în toleranță — compensăm drift/lipsă de aderență la roți.
+        """
+        self.viraj(directie)
+        self._asteapta_idle(8.0)
+        stanga = directie == "L"
+        for _ in range(4):  # max 4 pași de corecție
+            st = self.status()
+            fc = (st or {}).get("front_cm", -1)
+            if fc is None or fc <= 0:
+                break  # senzorul nu vede peretele (ex. în mijlocul coridorului) — doar timp calibrrat
+            err = fc - self.FRONT_CM_ASTEPTAT
+            if abs(err) <= tol_cm:
+                break
+            # err > 0: prea departe de perete => nu s-a rotit destul => mai mult în aceeași direcție
+            # err < 0: prea aproape => supra-rotit => pași în direcția opusă
+            directie_pas = directie if err > 0 else ("R" if stanga else "L")
+            pas_ms = max(80.0, VIRAJ_MS * min(20.0, abs(err) * 2.0) / 90.0)
+            if self.on_rotatie:
+                self.on_rotatie((90.0 if directie_pas == "L" else -90.0) * (pas_ms / max(1.0, VIRAJ_MS)))
+            self.cmd("L" if directie_pas == "L" else "R")
+            time.sleep(pas_ms / 1000.0)
+            self.cmd("S")
+            self._asteapta_idle(3.0)
+        st = self.status()
+        fc = (st or {}).get("front_cm", -1)
+        if fc and fc > 0:
+            self._log(f"Viraj spre exponat: front_cm={fc:.1f} cm (țintă ~{self.FRONT_CM_ASTEPTAT:.1f} cm)")
+
     def _asteapta_idle(self, timeout: float = 6.0) -> bool:
         """Așteaptă ca robotul să revină în IDLE după o manevră (poll /status)."""
         t0 = time.time()
@@ -300,7 +337,8 @@ class RobotFizic:
         else:
             self.drive_meters(delta_limitat * SCARA_UNITATE_M)  # unități -> metri reali
         parte = str(obiectiv.get("parte", "")).lower()
-        self.viraj("L" if "stânga" in parte or "stanga" in parte else "R")
+        directie = "L" if "stânga" in parte or "stanga" in parte else "R"
+        self.viraj_precis(directie)  # viraj 90° + corecție cu senzorul frontal
         self._log(f"Merg la obiectivul {id_ob} ({obiectiv.get('nume', '')}, partea {obiectiv.get('parte', '?')})")
 
     # --- Telemetrie ---------------------------------------------------------------
