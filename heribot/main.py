@@ -128,6 +128,18 @@ class HeribotController:
             self.gui.adauga_log("Sistem", "Mod SIMULARE — robotul fizic nu este folosit, doar twin-ul 3D.", "sys")
         return self.robot_real
 
+    @staticmethod
+    def _rezolva_ip(url: str) -> str:
+        """Extrage host-ul din URL și încearcă rezoluția DNS (pt. mesajul de deconectare)."""
+        import socket
+        from urllib.parse import urlparse
+
+        host = urlparse(url).hostname or ""
+        try:
+            return socket.gethostbyname(host)
+        except OSError:
+            return ""
+
     def _bucla_conexiune_robot(self):
         """Thread care verifică periodic dacă robotul fizic răspunde și afișează în header."""
         while not self.inchide_app_event.is_set():
@@ -136,11 +148,23 @@ class HeribotController:
                 if conectat != self._robot_conectat_ultim:
                     self._robot_conectat_ultim = conectat
                     self.gui.seteaza_stare_robot(True, conectat, f" ({self.robot.adresa})")
-                    self.gui.adauga_log(
-                        "Sistem",
-                        f"Robot fizic {'conectat la ' + self.robot.adresa if conectat else 'deconectat de la ' + self.robot.adresa}",
-                        "sys",
-                    )
+                    if conectat:
+                        self.gui.adauga_log(
+                            "Sistem",
+                            f"Robot fizic conectat la {self.robot.adresa}",
+                            "sys",
+                        )
+                    else:
+                        ip = self._rezolva_ip(self.robot.adresa)
+                        self.gui.adauga_log(
+                            "Sistem",
+                            f"Robot fizic deconectat de la {self.robot.adresa}"
+                            + (f" (IP rezolvat: {ip})" if ip else "")
+                            + " — verifică că ESP32 e pornit și în aceeași rețea WiFi; "
+                              "dacă i s-a schimbat IP-ul, setează HERIBOT_ESP32_URL în .env. "
+                              "Sau comută pe SIMULARE din header.",
+                            "sys",
+                        )
             time.sleep(2.0)
 
     def _poate_porni_turul(self) -> bool:
