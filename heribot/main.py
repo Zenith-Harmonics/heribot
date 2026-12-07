@@ -20,6 +20,7 @@ from .config import (
     COMENZI_START,
     ROBOT_FIZIC_ACTIV,
     ESP32_URL,
+    DOTENV_INCARCAT,
 )
 from .obiective import ManagerTraseu
 from .ai_client import AssistantAI
@@ -74,6 +75,22 @@ class HeribotController:
             mic_activ_initial=True,
             robot_real_initial=self.robot_real,
         )
+
+        # Informăm în jurnal dacă cheile API au fost găsite (fără să le afișăm valorile)
+        if self.ai.are_chei_api:
+            self.gui.adauga_log(
+                "Sistem",
+                f"Chei API găsite (Mistral: {'da' if MISTRAL_API_KEY else 'nu'}, "
+                f"Gemini: {'da' if GEMINI_API_KEY else 'nu'})"
+                + (" — încărcate automat din .env" if DOTENV_INCARCAT else " — din variabilele de mediu"),
+                "sys",
+            )
+        else:
+            self.gui.adauga_log(
+                "Sistem",
+                "NU s-au găsit MISTRAL_API_KEY / GEMINI_API_KEY (nici în mediu, nici în .env) — rămân în Mod Test.",
+                "sys",
+            )
 
         self.gui.actualizeaza_obiectiv(
             self.traseu.obtine_curent(),

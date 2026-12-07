@@ -1,5 +1,32 @@
 import os
 
+CALE_RADACINA_PROIECT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+
+def _incarca_dotenv(cale: str) -> bool:
+    """
+    Încarcă variabilele din fișierul .env (rădăcina proiectului) în os.environ,
+    FĂRĂ să suprascrie ce e deja setat în shell. Returnează True dacă a găsit fișierul.
+    Parser minimal (fără dependență externă): linii KEY=VALUE, comentarii cu #.
+    """
+    if not os.path.exists(cale):
+        return False
+    with open(cale, encoding="utf-8") as f:
+        for linie in f:
+            linie = linie.strip()
+            if not linie or linie.startswith("#") or "=" not in linie:
+                continue
+            cheie, _, valoare = linie.partition("=")
+            cheie = cheie.strip()
+            valoare = valoare.strip().strip('"').strip("'")
+            if cheie and cheie not in os.environ:
+                os.environ[cheie] = valoare
+    return True
+
+
+# .env din rădăcina proiectului e încărcat automat la import (vezi .gitignore/.env.example)
+DOTENV_INCARCAT = _incarca_dotenv(os.path.join(CALE_RADACINA_PROIECT, ".env"))
+
 MOD_TEST_INITIAL = True
 
 # Provider 1 (Principal): Mistral AI
@@ -43,8 +70,7 @@ REGULI DE PRIORITIZARE ȘI NATURALEȚE:
 """
 
 # --- Digital twin 3D (PySide6 nativ, încorporat în GUI) ---
-# Rădăcina proiectului, folosită de vizualizare_3d.py pentru a găsi modelele din models/
-CALE_RADACINA_PROIECT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+# CALE_RADACINA_PROIECT e definită mai sus (folosită și de vizualizare_3d.py pentru models/)
 
 # --- Robot fizic (ESP32 → Arduino), vezi firmware/ ---
 # Implicit aplicația pornește în modul ROBOT REAL (nu poate porni turul fără robot
