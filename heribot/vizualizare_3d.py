@@ -156,21 +156,36 @@ def este_sticla(mesh: trimesh.Trimesh) -> bool:
         return False
 
 
-def repara_franghie(mesh: trimesh.Trimesh, sag: float = 0.31, y_cap_max: float = 0.89):
+def construieste_franghie(x: float, z0: float, z1: float, y_cap: float = 0.88,
+                          sag: float = 0.31, segmente: int = 48, latime: float = 0.024) -> trimesh.Trimesh:
     """
-    Frânghiile „L_Rope_*” din muzeu_bucovina.glb au un vârf corupt (spike în sus,
-    y≈1.06, peste bila stâlpului). Reconstruim profilul fiecărei frânghii ca o
-    catenară netedă între cele două capete, păstrând doar coordonatele x/z.
+    Frânghie netedă (profil catenară) între două bile de stâlp, construită de la zero.
+    Înlocuiește geometria din muzeu_bucovina.glb pentru nodurile *Rope* (unele au
+    vârfuri corupte — spike în sus peste bilă — și doar 13 stații, deci colțuroase).
+    Fațetele sunt duplicate cu ambele orientări ca să fie vizibile din orice parte.
     """
-    v = mesh.vertices
-    zmin, zmax = float(v[:, 2].min()), float(v[:, 2].max())
-    if zmax - zmin < 1e-6:
-        return
-    capat0 = float(v[np.abs(v[:, 2] - zmin) < 0.05, 1].mean())
-    capat1 = float(v[np.abs(v[:, 2] - zmax) < 0.05, 1].mean())
-    y_cap = min((capat0 + capat1) / 2.0, y_cap_max)  # nu urcăm peste bilele stâlpilor
-    t = (v[:, 2] - zmin) / (zmax - zmin)             # 0..1 pe lungimea frânghiei
-    v[:, 1] = y_cap - sag * (1.0 - (2.0 * t - 1.0) ** 2)
+    ts = np.linspace(0.0, 1.0, segmente + 1)
+    zs = z0 + (z1 - z0) * ts
+    ys = y_cap - sag * (1.0 - (2.0 * ts - 1.0) ** 2)
+    verts = np.empty((2 * (segmente + 1), 3), dtype=np.float64)
+    verts[0::2] = np.column_stack([np.full_like(zs, x - latime / 2), ys, zs])
+    verts[1::2] = np.column_stack([np.full_like(zs, x + latime / 2), ys, zs])
+    fete = []
+    for i in range(segmente):
+        a = 2 * i
+        fete.append([a, a + 1, a + 3])
+        fete.append([a, a + 3, a + 2])
+        fete.append([a, a + 3, a + 1])  # fața inversă
+        fete.append([a, a + 2, a + 3])
+    # normale explicite spre interiorul coridorului (altfel shader-ul primește ~0 și
+    # frânghia iese albă); fațetele duble o fac vizibilă din ambele părți
+    normala = np.array([-np.sign(x) if x != 0 else 1.0, 0.0, 0.0])
+    return trimesh.Trimesh(
+        vertices=verts,
+        faces=np.array(fete),
+        vertex_normals=np.tile(normala, (len(verts), 1)),
+        process=False,
+    )
 
 
 def incarca_meshuri_din_glb(cale: str) -> list:
@@ -456,9 +471,15 @@ class Twin3DWidget(QOpenGLWidget):
             matrice, nume_geom = scena_muzeu.graph[nod]
             mesh = scena_muzeu.geometry[nume_geom].copy()
             mesh.apply_transform(matrice)
-            if "Rope" in nume_geom:
-                repara_franghie(mesh)  # repară spike-ul din frânghiile L
             culoare = culoare_material(mesh)
+            if "Rope" in nume_geom:
+                # geometria frânghiilor din GLB e coruptă/coarse — o reconstruim netedă
+                v = mesh.vertices
+                mesh = construieste_franghie(
+                    x=float(v[:, 0].mean()),
+                    z0=float(v[:, 2].min()),
+                    z1=float(v[:, 2].max()),
+                )
             if este_sticla(mesh):
                 self.sticle_muzeu.append((mesh, culoare))
             else:
@@ -483,12 +504,21 @@ class Twin3DWidget(QOpenGLWidget):
             [-(minime[0] + maxime[0]) / 2, -minime[1], -(minime[2] + maxime[2]) / 2], dtype=np.float32
         )
 
-        cilindru = trimesh.creation.cylinder(radius=0.3, height=0.02, sections=48)
+        # Marcaje la fiecare obiectiv: inel plat pe podea + punct central. (Cilindrul
+        # trimesh e în planul x-y — nerotat ar apărea ca o cupolă verticală ieșind din
+        # podea, de asta îl rotesc 90° ca să stea în planul x-z, normala în sus.)
+        inel = trimesh.creation.annulus(r_min=0.20, r_max=0.28, height=0.02, sections=48)
+        inel.apply_transform(rot_x(-90.0))
+        punct = trimesh.creation.cylinder(radius=0.045, height=0.024, sections=24)
+        punct.apply_transform(rot_x(-90.0))
         self.marcaje = []
         for poz, _ in self._ancore.values():
-            m = cilindru.copy()
-            m.apply_translation([poz[0], 0.01, poz[2]])
+            m = inel.copy()
+            m.apply_translation([poz[0], 0.012, poz[2]])
             self.marcaje.append((m, CULOARE_MARCAJ, 1.0))
+            p = punct.copy()
+            p.apply_translation([poz[0], 0.014, poz[2]])
+            self.marcaje.append((p, CULOARE_MARCAJ, 1.0))
 
         # ținta inițială = primul obiectiv
         if self._ancore:
