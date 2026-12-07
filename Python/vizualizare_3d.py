@@ -334,10 +334,13 @@ class Twin3DWidget(QOpenGLWidget):
         self.robot_poz = np.array([0.0, 0.0, -1.0], dtype=np.float32)
         self.robot_rot = 0.0
 
-        # Orbită cameră în modul urmărire (yaw, pitch, distanță)
-        self._yaw = 0.0
-        self._pitch = 0.45
-        self._distanta = 2.8
+        # Orbită cameră în modul urmărire. Valorile curente sunt „eased” spre ținte,
+        # ca mișcarea să fie fluidă (fără sărituri când tragem de mouse sau când
+        # robotul se rotește la un exponat nou).
+        self._yaw, self._yaw_t = 0.0, 0.0
+        self._pitch, self._pitch_t = 0.45, 0.45
+        self._distanta, self._distanta_t = 2.8, 2.8
+        self._ochi_actual = None  # poziția camerei, interpolată lin spre cea dorită
         self._drag_activ = None
 
         self._incarca_modele()
@@ -368,7 +371,10 @@ class Twin3DWidget(QOpenGLWidget):
             self._id_obiectiv = id_ob
             self._tinta_poz = np.array(ancora[0], dtype=np.float32)
             self._tinta_rot = ancora[1]
-        self._yaw, self._pitch, self._distanta = 0.0, 0.45, 2.8
+        # camera revine în spatele robotului (în coordonate lume, nu relative la robot)
+        self._yaw_t = math.radians(ancora[1])
+        self._pitch_t = 0.45
+        self._distanta_t = 2.8
 
     def seteaza_camera(self, mod: str):
         """Comută camera: "urmarire" (robot) sau "ansamblu"."""
@@ -391,8 +397,9 @@ class Twin3DWidget(QOpenGLWidget):
             x, y = event.position().x(), event.position().y()
             dx, dy = x - self._drag_activ[0], y - self._drag_activ[1]
             self._drag_activ = (x, y)
-            self._yaw -= dx * 0.006
-            self._pitch = float(np.clip(self._pitch + dy * 0.006, -0.05, 1.35))
+            # modificăm doar țintele; valorile curente sunt interpolate lin în paintGL
+            self._yaw_t -= dx * 0.006
+            self._pitch_t = float(np.clip(self._pitch_t + dy * 0.006, -0.05, 1.35))
             self.update()
         super().mouseMoveEvent(event)
 
@@ -402,7 +409,7 @@ class Twin3DWidget(QOpenGLWidget):
         super().mouseReleaseEvent(event)
 
     def wheelEvent(self, event):
-        self._distanta = float(np.clip(self._distanta * (1.0 - event.angleDelta().y() * 0.001), 1.2, 7.0))
+        self._distanta_t = float(np.clip(self._distanta_t * (1.0 - event.angleDelta().y() * 0.001), 1.2, 7.0))
         self.update()
         super().wheelEvent(event)
 
@@ -474,9 +481,17 @@ class Twin3DWidget(QOpenGLWidget):
         return translatie(*self.robot_poz) @ rot_y(self.robot_rot) @ translatie(*self.robot_offset)
 
     def _camera_urmarire(self):
-        """Cameră în spatele robotului, cu orbita controlată de mouse (yaw/pitch/distanță)."""
+        """
+        Cameră orbitată în jurul robotului, în coordonate lume (nu relative la robot,
+        deci nu se rotește când robotul se întoarce spre exponat). Valorile de orbită
+        sunt interpolate lin spre ținte, iar poziția camerei este „eased” — fluid.
+        """
+        self._yaw += (self._yaw_t - self._yaw) * 0.18
+        self._pitch += (self._pitch_t - self._pitch) * 0.18
+        self._distanta += (self._distanta_t - self._distanta) * 0.18
+
         cp, sp = math.cos(self._pitch), math.sin(self._pitch)
-        local = np.array(
+        offset = np.array(
             [
                 self._distanta * math.sin(self._yaw) * cp,
                 self._distanta * sp + 0.4,
@@ -484,13 +499,18 @@ class Twin3DWidget(QOpenGLWidget):
             ],
             dtype=np.float32,
         )
-        rot = rot_y(self.robot_rot)
-        ochi = self.robot_poz + (rot @ np.append(local, 1.0))[:3]
+        ochi_dorit = self.robot_poz + offset
         # camera rămâne în interiorul coridorului (x: ±1.45, z: 0 .. -14)
-        ochi[0] = float(np.clip(ochi[0], -1.2, 1.2))
-        ochi[2] = float(np.clip(ochi[2], -13.5, -0.3))
-        tinta = self.robot_poz + (rot @ np.array([0.0, 0.5, -1.0, 1.0], dtype=np.float32))[:3]
-        return ochi, tinta
+        ochi_dorit[0] = float(np.clip(ochi_dorit[0], -1.2, 1.2))
+        ochi_dorit[2] = float(np.clip(ochi_dorit[2], -13.5, -0.3))
+
+        if self._ochi_actual is None:
+            self._ochi_actual = ochi_dorit.copy()
+        else:
+            self._ochi_actual += (ochi_dorit - self._ochi_actual) * 0.25
+
+        tinta = self.robot_poz + np.array([0.0, 0.5, 0.0], dtype=np.float32)
+        return self._ochi_actual, tinta
 
     def paintGL(self):
         with self._lock:
