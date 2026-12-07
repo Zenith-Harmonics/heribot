@@ -33,6 +33,10 @@ const float WHEEL_CIRCUM_M   = PI * WHEEL_DIAMETER_M;
 const float TICKS_PER_REV    = 1440.0;
 const float METERS_PER_TICK  = WHEEL_CIRCUM_M / TICKS_PER_REV;
 
+// Tick-uri per viraj 90° în loc (diferențial stânga/dreapta) — CALIBRABIL:
+// măsurați cu robotul: marcați poziția, virați 90°, citiți |encFL-start|.
+const float TURN_90_TICKS = 960.0;
+
 uint8_t currentSpeed = 160;
 uint8_t activeDrivePWM = 160;
 unsigned long lastCmdTime = 0;
@@ -278,6 +282,39 @@ void driveExactMeters(float deltaMeters, uint8_t baseSpeed) {
   activeTargetM = 0.0;
 }
 
+// Viraj 90° CLOSED-LOOP pe encodere (nu temporizat): până când diferențialul
+// stânga/dreapta ajunge la TURN_90_TICKS. Rezolvă problema "robotul a rămas la 45°".
+void turn90ClosedLoop(bool stanga) {
+  long startFL = encFL.read();
+  long startFR = encFR.read();
+  float tinta = TURN_90_TICKS;
+  uint8_t dirL = stanga ? BACKWARD : FORWARD;
+  uint8_t dirR = stanga ? FORWARD : BACKWARD;
+  setRobotState(stanga ? "LEFT" : "RIGHT", "TURN_STARTED");
+
+  while (true) {
+    if (Serial.available() > 0 && Serial.peek() == 'S') {
+      while (Serial.available() > 0) Serial.read();
+      stopRobot("ABORTED");
+      return;
+    }
+    long dFL = labs(encFL.read() - startFL);
+    long dFR = labs(encFR.read() - startFR);
+    float progres = (dFL + dFR) / 2.0;
+    if (progres >= tinta) break;
+    uint8_t sp = currentSpeed;
+    if (tinta - progres < 120 && sp > 90) sp = 90;  // încetinește la apropiere
+    drive(sp, dirL, sp, dirR);
+    if (millis() - lastTelemetryTime >= 200) sendTelemetry("TURNING");
+    delay(15);
+  }
+  brakeMotors();
+  delay(150);
+  robotState = "IDLE";
+  lastCmdTime = millis();
+  sendTelemetry("TURN_DONE");
+}
+
 void processLine(String line) {
   line.trim();
   if (line.length() == 0) return;
@@ -314,6 +351,12 @@ void processLine(String line) {
       activeTargetM = 0.0;
       drive(currentSpeed, FORWARD, currentSpeed, BACKWARD);
       setRobotState("RIGHT", "MOVING");
+      break;
+    case 'Q':  // viraj 90° stânga, closed-loop pe encodere
+      turn90ClosedLoop(true);
+      break;
+    case 'P':  // viraj 90° dreapta, closed-loop pe encodere
+      turn90ClosedLoop(false);
       break;
     case 'S':
       stopRobot("STOPPED");

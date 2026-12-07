@@ -44,7 +44,7 @@ from PySide6.QtGui import QSurfaceFormat
 from PySide6.QtOpenGLWidgets import QOpenGLWidget
 from PySide6.QtWidgets import QApplication, QMainWindow
 
-from config import CALE_RADACINA_PROIECT
+from config import CALE_RADACINA_PROIECT, VIRAJ_MS
 
 CALE_MUZEU = os.path.join(CALE_RADACINA_PROIECT, "models", "muzeu_bucovina.glb")
 CALE_ROBOT = os.path.join(CALE_RADACINA_PROIECT, "models", "robot_mecanum.glb")
@@ -367,6 +367,9 @@ class Twin3DWidget(QOpenGLWidget):
         self.robot_rot = 0.0
         # viteză liniară de glide a robotului (unități/s) — mișcare progresivă, fără teleport
         self._viteza_glide = 2.5
+        # viteză de rotație a twin-ului (grade/s) — sincronizată cu virajul real:
+        # 90° cât durează VIRAJ_MS, ca să nu "o ia înainte" când robotul fizic întârzie
+        self._viteza_rot = 90.0 / max(0.3, VIRAJ_MS / 1000.0)
 
         # Orbită cameră în modul urmărire. Valorile curente sunt „eased” spre ținte,
         # ca mișcarea să fie fluidă (fără sărituri când tragem de mouse sau când
@@ -605,7 +608,8 @@ class Twin3DWidget(QOpenGLWidget):
             if dist > 1e-6:
                 self.robot_poz += diff * (pas / dist)
             diferenta = (tinta_rot - self.robot_rot + 180) % 360 - 180
-            self.robot_rot += diferenta * 0.12
+            pas = min(abs(diferenta), self._viteza_rot / 60.0)  # rotație progresivă, la viteza reală
+            self.robot_rot += pas if diferenta >= 0 else -pas
 
         aspect = self.width() / max(1, self.height())
         proj = perspectiva(55.0, aspect, 0.05, 100.0)

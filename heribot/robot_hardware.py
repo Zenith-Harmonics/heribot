@@ -32,7 +32,6 @@ from config import (
     ESP32_URL,
     ROBOT_FIZIC_ACTIV,
     VITEZA_ROBOT,
-    VIRAJ_MS,
     SCARA_UNITATE_M,
 )
 
@@ -173,39 +172,53 @@ class RobotFizic:
 
     def viraj(self, directie: str, dur_ms: int | None = None):
         """
-        Viraj la 90°: trimite L/R, așteaptă, apoi S (în thread separat, nu blochează).
-        Arduino are failsafe, dar trimitem S explicit pentru oprire promptă.
+        Viraj 90° CLOSED-LOOP pe encodere (Q=stânga / P=dreapta în Arduino) — robotul
+        ajunge efectiv la 90°, nu la cât a apucat într-un timp fix. Fire-and-forget.
         """
         if not self.activ:
             return
-        cod = "L" if directie == "L" else "R"
-        dur = (VIRAJ_MS if dur_ms is None else dur_ms) / 1000.0
-
-        def _executa():
-            self.cmd(cod)
-            time.sleep(dur)
-            self.cmd("S")
-
-        threading.Thread(target=_executa, daemon=True, name="robot-viraj").start()
+        self.cmd("Q" if directie == "L" else "P")
 
     def intoarcere_180(self, directie: str = "L"):
         """
-        Rotire 180° (două viraje de 90°) — NU dăm cu spatele, nu avem senzori pe spate.
-        Rulează în thread separat.
+        Rotire 180° (două viraje 90° closed-loop) — NU dăm cu spatele, nu avem senzori
+        pe spate. Rulează în thread separat, secvențial.
         """
         if not self.activ:
             return
+        cod = "Q" if directie == "L" else "P"
 
         def _executa():
             for _ in range(2):
-                self.cmd(directie)
-                time.sleep(VIRAJ_MS / 1000.0)
-                self.cmd("S")
-                time.sleep(0.25)
+                self.cmd(cod)
+                # așteaptă până la TURN_DONE (max ~4s de siguranță)
+                t0 = time.time()
+                while time.time() - t0 < 4.0:
+                    st = self.status()
+                    if st and st.get("event") == "TURN_DONE":
+                        break
+                    if st and st.get("state") == "IDLE":
+                        break
+                    time.sleep(0.1)
+                time.sleep(0.2)
 
         threading.Thread(target=_executa, daemon=True, name="robot-180").start()
 
     # --- Integrare tur muzeal ---------------------------------------------------
+
+    def _asteapta_idle(self, timeout: float = 6.0) -> bool:
+        """Așteaptă ca robotul să revină în IDLE după o manevră (poll /status)."""
+        t0 = time.time()
+        vazut_miscare = False
+        while time.time() - t0 < timeout:
+            st = self.status()
+            if st is not None:
+                if st.get("state") != "IDLE":
+                    vazut_miscare = True
+                elif vazut_miscare:
+                    return True
+            time.sleep(0.1)
+        return False
 
     def mergi_la_obiectiv(self, obiectiv: dict, index: int, total: int):
         """
@@ -242,9 +255,10 @@ class RobotFizic:
                 "-> manevră 180° + mers înainte (fără recul)."
             )
             self.intoarcere_180()
-            time.sleep(2 * VIRAJ_MS / 1000.0 + 0.6)
+            self._asteapta_idle(8.0)  # așteaptă TURN_DONE real, nu un timp fix
             self.drive_meters(abs(delta_limitat) * SCARA_UNITATE_M)
             self.intoarcere_180()
+            self._asteapta_idle(8.0)
         else:
             self.drive_meters(delta_limitat * SCARA_UNITATE_M)  # unități -> metri reali
         parte = str(obiectiv.get("parte", "")).lower()
