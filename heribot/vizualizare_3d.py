@@ -210,9 +210,8 @@ def calculeaza_ancore(scena) -> dict:
         centru = (grupuri[prefix]["min"] + grupuri[prefix]["max"]) / 2
         semn = 1.0 if centru[0] > 0 else -1.0
         pozitie = (semn * DISTANTA_ANCHORA, 0.0, float(centru[2]))
-        # robotul e răsturnat la încărcare (vezi _incarca_modele), deci „înainte” e +Z:
-        # unghiurile de orientare sunt negate față de convenția inițială
-        rotatie = -90.0 if parte == "Stânga" else 90.0
+        # după răsturnarea modelului, „înainte” e -Z: RotY(+90) îl îndreaptă spre -X (Stânga)
+        rotatie = 90.0 if parte == "Stânga" else -90.0
         ancore[id_ob] = (pozitie, rotatie)
     return ancore
 
@@ -344,15 +343,16 @@ class Twin3DWidget(QOpenGLWidget):
         self._tinta_rot = 0.0
         self._odometrie_activ = False  # True când poziția vine din telemetria robotului fizic
 
-        # Poziția robotului la intrare. După răsturnarea modelului, „înainte” e +Z,
-        # deci pornim cu rot = 180° ca să fie orientat înspre coridor (-Z), nu spre perete.
+        # Poziția robotului la intrare. După răsturnarea modelului, „înainte” e -Z
+        # (roțile F sunt la z mai mare în glTF, iar răsturnarea inversează sensul),
+        # deci rot = 0 îl orientează deja înspre coridor (-Z), nu spre perete.
         self.robot_poz = np.array([0.0, 0.0, -1.0], dtype=np.float32)
-        self.robot_rot = 180.0
+        self.robot_rot = 0.0
 
         # Orbită cameră în modul urmărire. Valorile curente sunt „eased” spre ținte,
         # ca mișcarea să fie fluidă (fără sărituri când tragem de mouse sau când
         # robotul se rotește la un exponat nou).
-        self._yaw, self._yaw_t = math.radians(180.0), math.radians(180.0)  # camera în spate la start
+        self._yaw, self._yaw_t = 0.0, 0.0  # camera în spate la start (robotul privește -Z)
         self._pitch, self._pitch_t = 0.45, 0.45
         self._distanta, self._distanta_t = 2.8, 2.8
         self._ochi_actual = None  # poziția camerei, interpolată lin spre cea dorită
@@ -463,9 +463,8 @@ class Twin3DWidget(QOpenGLWidget):
         self.meshuri_robot = incarca_meshuri_din_glb(CALE_ROBOT)
 
         # Modelul robotului din glTF are corpul sub axa roților (capul în jos în
-        # convenția Y-up): îl răsturnăm 180° în jurul axei X prin centrul lui,
-        # ca să stea pe roți. (Axele roților sunt pe X, deci direcția înainte
-        # se inversează: unghiurile ancorelor sunt negate mai jos.)
+        # convenția Y-up): îl răsturnăm 180° în jurul axei X prin centrul lui, ca să
+        # stea pe roți. Răsturnarea inversează și sensul „înainte” (devine -Z).
         toate = trimesh.util.concatenate([m for m, _, _ in self.meshuri_robot])
         minime, maxime = toate.bounds
         centru = (minime + maxime) / 2
@@ -573,8 +572,9 @@ class Twin3DWidget(QOpenGLWidget):
         if camera_mod == "urmarire":
             ochi, tinta_cam = self._camera_urmarire()
         else:
-            ochi = np.array([0.0, 2.8, -0.6], dtype=np.float32)
-            tinta_cam = np.array([0.0, 0.7, -8.0], dtype=np.float32)
+            # vedere de ansamblu: cât mai în spate și sus, ca să cuprindă tot coridorul
+            ochi = np.array([0.0, 3.25, 0.05], dtype=np.float32)
+            tinta_cam = np.array([0.0, 0.2, -8.5], dtype=np.float32)
         view = lookat(ochi, tinta_cam, np.array([0.0, 1.0, 0.0], dtype=np.float32))
 
         GL.glClear(GL.GL_COLOR_BUFFER_BIT | GL.GL_DEPTH_BUFFER_BIT)
