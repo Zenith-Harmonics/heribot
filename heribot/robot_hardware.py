@@ -173,52 +173,43 @@ class RobotFizic:
 
     def viraj(self, directie: str, dur_ms: int | None = None):
         """
-        Viraj 90°. Încearcă CLOSED-LOOP pe encodere (Q=stânga / P=dreapta): dacă în
-        ~0.8s telemetria nu arată TURN_STARTED/LEFT/RIGHT, firmware-ul e vechi (fără Q/P)
-        și face fallback la viraj deschis temporizat (L/R + așteaptă + S). Rulează în
-        thread separat, nu blochează.
+        Viraj 90° — trimite comanda și detectează dacă firmware-ul o știe. Încearcă
+        CLOSED-LOOP pe encodere (Q=stânga / P=dreapta): dacă în ~0.8s telemetria nu
+        arată TURN_STARTED/LEFT/RIGHT, firmware-ul e vechi și face fallback la viraj
+        deschis temporizat (L/R + așteaptă + S). Blocantă doar cât trimite comanda;
+        finalizarea se așteaptă de apelant cu _asteapta_idle (fără race între thread-uri).
         """
         if not self.activ:
             return
         stanga = directie == "L"
-        cod_closed = "Q" if stanga else "P"
-        cod_deschis = "L" if stanga else "R"
-        dur = (VIRAJ_MS if dur_ms is None else dur_ms) / 1000.0
-
-        def _executa():
-            self.cmd(cod_closed)
-            t0 = time.time()
-            while time.time() - t0 < 0.8:
-                st = self.status()
-                if st and (
-                    st.get("state") in ("LEFT", "RIGHT")
-                    or st.get("event") in ("TURN_STARTED", "TURNING", "TURN_DONE")
-                ):
-                    return  # firmware nou: virajul closed-loop e în curs
-                time.sleep(0.1)
-            # firmware vechi, fără Q/P: fallback la viraj temporizat
-            self._log("Firmware fără Q/P (nu s-a văzut TURN_STARTED) — fallback la viraj temporizat L/R+S.")
-            self.cmd(cod_deschis)
-            time.sleep(dur)
-            self.cmd("S")
-
-        threading.Thread(target=_executa, daemon=True, name="robot-viraj").start()
+        self.cmd("Q" if stanga else "P")
+        t0 = time.time()
+        while time.time() - t0 < 0.8:
+            st = self.status()
+            if st and (
+                st.get("state") in ("LEFT", "RIGHT")
+                or st.get("event") in ("TURN_STARTED", "TURNING", "TURN_DONE")
+            ):
+                return  # firmware nou: virajul closed-loop e în curs
+            time.sleep(0.1)
+        # firmware vechi, fără Q/P: fallback la viraj temporizat
+        self._log("Firmware fără Q/P (nu s-a văzut TURN_STARTED) — fallback la viraj temporizat L/R+S.")
+        self.cmd("L" if stanga else "R")
+        time.sleep((VIRAJ_MS if dur_ms is None else dur_ms) / 1000.0)
+        self.cmd("S")
 
     def intoarcere_180(self, directie: str = "L"):
         """
-        Rotire 180° (două viraje 90° closed-loop) — NU dăm cu spatele, nu avem senzori
-        pe spate. Rulează în thread separat, secvențial.
+        Rotire 180° = 2 viraje 90° SECVENȚIAL, fiecare așteptat până la IDLE — NU dăm
+        cu spatele (nu avem senzori pe spate). Blocantă: apelată din worker thread, iar
+        secvențialitatea garantează că comenzile nu se intercalează cu deplasarea.
         """
         if not self.activ:
             return
-
-        def _executa():
-            for _ in range(2):
-                self.viraj(directie)  # include fallback la firmware vechi
-                self._asteapta_idle(8.0)
-                time.sleep(0.2)
-
-        threading.Thread(target=_executa, daemon=True, name="robot-180").start()
+        for _ in range(2):
+            self.viraj(directie)
+            self._asteapta_idle(8.0)
+            time.sleep(0.2)
 
     # --- Integrare tur muzeal ---------------------------------------------------
 
@@ -270,11 +261,10 @@ class RobotFizic:
                 f"Deplasare înapoi cu {abs(delta_limitat):.2f} unități ({abs(delta_limitat) * SCARA_UNITATE_M:.3f} m reali) "
                 "-> manevră 180° + mers înainte (fără recul)."
             )
-            self.intoarcere_180()
-            self._asteapta_idle(8.0)  # așteaptă TURN_DONE real, nu un timp fix
+            self.intoarcere_180()  # blocantă, secvențială: 2×90° cu așteptare între ele
             self.drive_meters(abs(delta_limitat) * SCARA_UNITATE_M)
-            self.intoarcere_180()
-            self._asteapta_idle(8.0)
+            self._asteapta_idle(15.0)  # așteaptă ajungerea la țintă (TARGET_REACHED)
+            self.intoarcere_180()  # rotire înapoi la orientarea inițială
         else:
             self.drive_meters(delta_limitat * SCARA_UNITATE_M)  # unități -> metri reali
         parte = str(obiectiv.get("parte", "")).lower()
