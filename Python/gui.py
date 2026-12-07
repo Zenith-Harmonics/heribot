@@ -1,8 +1,12 @@
+import base64
 import math
+import os
 import queue
 import threading
 import tkinter as tk
 from tkinter import ttk
+
+from config import CALE_PREVIEW_3D
 
 
 class HeribotGUI:
@@ -29,6 +33,8 @@ class HeribotGUI:
         on_toggle_mic_fn,
         mod_test_initial: bool = True,
         mic_activ_initial: bool = True,
+        on_stare_3d_fn=None,
+        on_camera_3d_fn=None,
     ):
         self.root = root
         self.comenzi_ui = comenzi_ui
@@ -37,6 +43,10 @@ class HeribotGUI:
         self.on_opreste_audio = on_opreste_audio_fn
         self.on_comuta_mod = on_comuta_mod_fn
         self.on_toggle_mic = on_toggle_mic_fn
+        # Callback-uri către digital twin-ul 3D live (setate de controller după creare)
+        self.on_stare_3d = on_stare_3d_fn
+        self.on_camera_3d = on_camera_3d_fn
+        self.camera_3d = "urmarire"
 
         self.mod_test = mod_test_initial
         self.mic_activ = mic_activ_initial
@@ -114,9 +124,31 @@ class HeribotGUI:
         )
         self.btn_mic_header.pack(side=tk.RIGHT, pady=14, padx=(0, 10))
 
-        # === CORP PRINCIPAL ===
-        body = tk.Frame(self.root, bg=self.BG_MAIN, padx=20, pady=16)
+        # === CORP PRINCIPAL (tab-uri: panoul ghidului + digital twin 3D) ===
+        stil = ttk.Style()
+        stil.theme_use("clam")
+        stil.configure("TNotebook", background=self.BG_MAIN, borderwidth=0)
+        stil.configure(
+            "TNotebook.Tab",
+            background=self.BG_CARD,
+            foreground=self.TEXT_MUTED,
+            font=("Segoe UI", 10, "bold"),
+            padding=(16, 8),
+        )
+        stil.map(
+            "TNotebook.Tab",
+            background=[("selected", self.BG_CARD)],
+            foreground=[("selected", self.ACCENT_BLUE)],
+        )
+        self.notebook = ttk.Notebook(self.root)
+        self.notebook.pack(fill=tk.BOTH, expand=True)
+
+        tab_principal = tk.Frame(self.notebook, bg=self.BG_MAIN)
+        self.notebook.add(tab_principal, text="🎛️ PANOU GHID")
+        body = tk.Frame(tab_principal, bg=self.BG_MAIN, padx=20, pady=16)
         body.pack(fill=tk.BOTH, expand=True)
+
+        self._construieste_tab_3d()
 
         # --- COLOANA STÂNGĂ ---
         left_col = tk.Frame(body, bg=self.BG_MAIN, width=320)
@@ -343,6 +375,106 @@ class HeribotGUI:
             command=self.trimite_intrebare_scrisa,
         ).pack(side=tk.RIGHT)
 
+    def _construieste_tab_3d(self):
+        """Tab-ul cu digital twin-ul 3D: afișează ultimul snapshot randat de Blender."""
+        tab_3d = tk.Frame(self.notebook, bg=self.BG_MAIN)
+        self.notebook.add(tab_3d, text="🗺️ MUZEU 3D")
+
+        card = tk.Frame(tab_3d, bg=self.BG_CARD, padx=18, pady=14)
+        card.pack(fill=tk.BOTH, expand=True, padx=20, pady=16)
+
+        header_3d = tk.Frame(card, bg=self.BG_CARD)
+        header_3d.pack(fill=tk.X)
+
+        tk.Label(
+            header_3d,
+            text="DIGITAL TWIN 3D — LIVE",
+            font=("Segoe UI", 9, "bold"),
+            fg=self.TEXT_MUTED,
+            bg=self.BG_CARD,
+            anchor="w",
+        ).pack(side=tk.LEFT)
+
+        self.btn_camera_3d = tk.Button(
+            header_3d,
+            text="🎥 Cameră: Urmărire robot",
+            font=("Segoe UI", 9, "bold"),
+            fg=self.BG_MAIN,
+            bg=self.ACCENT_BLUE,
+            relief=tk.FLAT,
+            padx=10,
+            pady=4,
+            cursor="hand2",
+            command=self._click_camera_3d,
+        )
+        self.btn_camera_3d.pack(side=tk.RIGHT)
+
+        self.lbl_stare_3d = tk.Label(
+            card,
+            text="Se conectează la twin-ul 3D...",
+            font=("Segoe UI", 10),
+            fg=self.ACCENT_AMBER,
+            bg=self.BG_CARD,
+            anchor="w",
+            pady=6,
+        )
+        self.lbl_stare_3d.pack(fill=tk.X)
+
+        self.lbl_imagine_3d = tk.Label(
+            card,
+            bg=self.BG_INPUT,
+            text="🤖",
+            font=("Segoe UI", 40),
+            fg=self.TEXT_MUTED,
+        )
+        self.lbl_imagine_3d.pack(fill=tk.BOTH, expand=True)
+
+        # Referință păstrată împotriva garbage collection-ului (PhotoImage trebuie să „trăiască”)
+        self._foto_3d: tk.PhotoImage | None = None
+
+        # La pornire arătăm vederea de ansamblu a muzeului, dacă previzualizarea există
+        if os.path.exists(CALE_PREVIEW_3D):
+            self._incarca_imagine_3d(CALE_PREVIEW_3D)
+            self.lbl_stare_3d.config(
+                text="Vedere de ansamblu. La fiecare obiectiv apare poziția curentă a robotului.",
+                fg=self.TEXT_MUTED,
+            )
+
+    def afiseaza_frame_3d(self, date_png: bytes):
+        """
+        Apelabil din thread-ul receptor al twin-ului (DigitalTwin3D.on_frame):
+        afișează în tab-ul 3D un frame live randat de Blender.
+        """
+
+        def _update():
+            try:
+                foto = tk.PhotoImage(data=base64.b64encode(date_png))
+            except tk.TclError:
+                return
+            self._foto_3d = foto  # referință păstrată împotriva GC
+            self.lbl_imagine_3d.config(image=foto, text="")
+
+        self.root.after(0, _update)
+
+    def _click_camera_3d(self):
+        """Comută camera twin-ului între urmărire robot și vedere de ansamblu."""
+        self.camera_3d = "ansamblu" if self.camera_3d == "urmarire" else "urmarire"
+        self.btn_camera_3d.config(
+            text="🎥 Cameră: Ansamblu" if self.camera_3d == "ansamblu" else "🎥 Cameră: Urmărire robot"
+        )
+        if self.on_camera_3d:
+            self.on_camera_3d(self.camera_3d)
+
+    def _incarca_imagine_3d(self, cale: str) -> bool:
+        """Încarcă un PNG de pe disc în tab-ul 3D; returnează False dacă nu poate fi citit."""
+        try:
+            foto = tk.PhotoImage(file=cale)
+        except tk.TclError:
+            return False
+        self._foto_3d = foto
+        self.lbl_imagine_3d.config(image=foto, text="")
+        return True
+
     def _animeaza_avatar(self):
         if self.inchide_app_event.is_set():
             return
@@ -424,12 +556,23 @@ class HeribotGUI:
             "MUT": self.ACCENT_MUTED,
         }
 
+        # Reflectăm starea și în digital twin-ul 3D live (apel thread-safe)
+        if self.on_stare_3d:
+            self.on_stare_3d(stare, nivel)
+
         def _update():
             self.lbl_stare.config(text=text_afisat, fg=culori.get(stare, self.TEXT_PRIMARY))
+            self.lbl_stare_3d.config(text=text_afisat, fg=culori.get(stare, self.TEXT_PRIMARY))
             if sub_text:
                 self.lbl_sub_stare.config(text=sub_text)
 
         self.root.after(0, _update)
+
+    def seteaza_nivel_audio(self, nivel: float):
+        """Actualizează nivelul audio curent (0..1) și îl transmite twin-ului 3D live."""
+        self.nivel_audio = nivel
+        if self.on_stare_3d:
+            self.on_stare_3d(self.stare_curenta, nivel)
 
     def adauga_log(self, expeditor: str, mesaj: str, tag: str = "sys"):
         def _insert():
