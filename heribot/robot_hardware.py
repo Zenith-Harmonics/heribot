@@ -46,6 +46,12 @@ DISTANTE_OBIECTIVE = {
     6: 9.50,
 }
 
+# Limite fizice ale coridorului (scena 3D: 1 unitate = 1 m, coridorul z ∈ [0, -14]).
+# Robotul se oprește la ~0.55 m de perete/exponat, deci ținta maximă e 13.5 m.
+# Folosite ca gard-rails: niciodată nu trimitem un delta care ar depăși coridorul.
+CORIDOR_MIN_M = 0.0
+CORIDOR_MAX_M = 13.5
+
 
 class RobotFizic:
     """
@@ -195,8 +201,21 @@ class RobotFizic:
             # dacă avem telemetrie de la encodere, ea e sursa de adevăr; altfel folosim
             # poziția calculată din comenzile trimise
             baza = self._distanta_telemetrie if self._distanta_telemetrie is not None else self._z_curenta
+            if baza < CORIDOR_MIN_M - 0.5 or baza > CORIDOR_MAX_M + 0.5:
+                # telemetrie în afara coridorului = probabil stricată; revenim la poziția din comenzi
+                self._log(
+                    f"Telemetrie în afara coridorului ({baza:.2f} m) — ignorată, folosesc poziția din comenzi ({self._z_curenta:.2f} m)."
+                )
+                baza = self._z_curenta
             delta = DISTANTE_OBIECTIVE[id_ob] - baza
-        self.drive_meters(delta)
+            # gard-rail: niciodată în afara coridorului
+            delta_limitat = max(CORIDOR_MIN_M - baza, min(CORIDOR_MAX_M - baza, delta))
+        if abs(delta_limitat - delta) > 0.01:
+            self._log(
+                f"Delta {delta:+.2f} m limitat la {delta_limitat:+.2f} m "
+                f"(coridor [{CORIDOR_MIN_M}, {CORIDOR_MAX_M}] m, bază {baza:.2f} m) — robotul nu iese din sală."
+            )
+        self.drive_meters(delta_limitat)
         parte = str(obiectiv.get("parte", "")).lower()
         self.viraj("L" if "stânga" in parte or "stanga" in parte else "R")
         self._log(f"Merg la obiectivul {id_ob} ({obiectiv.get('nume', '')}, partea {obiectiv.get('parte', '?')})")

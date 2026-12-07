@@ -425,8 +425,10 @@ class Twin3DWidget(QOpenGLWidget):
         """
         with self._lock:
             self._odometrie_activ = True
-            self._tinta_poz = np.array([0.0, 0.0, -float(distanta_m)], dtype=np.float32)
-        self.robot_poz[2] = -float(distanta_m)
+            # 1 unitate în scenă = 1 m; coridorul e z ∈ [0, -14] — clamp ca twin-ul să nu iasă din sală
+            d = max(0.0, min(14.0, float(distanta_m)))
+            self._tinta_poz = np.array([0.0, 0.0, -d], dtype=np.float32)
+        self.robot_poz[2] = -max(0.0, min(14.0, float(distanta_m)))
 
     def inchide(self):
         """Oprește bucla de randare (la închiderea aplicației)."""
