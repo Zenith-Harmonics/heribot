@@ -35,7 +35,9 @@ heribot/
 
 ### Localizare, navigație și sincronizare
 
-- **Scară:** în scena 3D **1 unitate = 1 metru = 100 cm** (coridorul e 14 m). La fizic: roată Ø60 mm → 18.85 cm/rotație, 1440 tick/rotație → **1 tick = 0.0131 cm**.
+- **Scară:** în scena 3D **1 unitate = 15 cm în realitate** (`SCARA_UNITATE_M = 0.15` în `config.py`; coridorul de 14 unități = **2.1 m reali**). Conversia unități↔metri se face doar la granița cu hardware-ul în `robot_hardware.py` (telemetria `distance_m` vine în metri reali și e împărțită la scară; comenzile `M` primesc metri reali). La fizic: roată Ø60 mm → 18.85 cm/rotație, 1440 tick/rotație → **1 tick = 0.0131 cm**.
+- **Deplasare progresivă, fără teleport:** twin-ul glidează liniar spre țintă cu viteză constantă (`_viteza_glide`), iar la `seteaza_distanta` nu se mai sare direct în poziție.
+- **Fără mers cu spatele** (nu avem senzori pe spate): dacă delta e negativ, robotul face **rotire 180° (2×90°), merge înainte, apoi rotire 180° înapoi** (`intoarcere_180`).
 - **Gard-rails (robotul nu iese din sală):** aplicația limitează orice delta `M` la coridorul `[0, 13.5] m` (`CORIDOR_MIN_M/CORIDOR_MAX_M` în `robot_hardware.py`, cu log când se aplică) și twin-ul e clamp-uit la `z ∈ [0, -14]` în `seteaza_distanta()`. Pe robot: senzor frontal HC-SR04 (`OBSTACLE_WAIT`), `S` de urgență procesat și în timpul unei mișcări `M`, failsafe 2.5 s.
 
 - **Unde știe robotul că e:** odometrie 1-DOF din 4 encodere (1440 ticks/rot, roți 60 mm), media pe cele 4 roți, **absolută pe coridor** (zeroată doar la intrare cu `C`); raportată ca `DATA,distance_m,target_m,remaining_m,front_cm,speed,state,event` → ESP32. `M<delta>` e **delta relativ** peste odometria absolută (nu mai face reset la fiecare mișcare). Nu există senzor de orientare — virajele `L`/`R` sunt deschise (temporizate) și eroarea se acumulează la derapaje. (Îmbunătățire viitoare: IMU pentru heading sau marcaje/fiduciali la fiecare exponat.)

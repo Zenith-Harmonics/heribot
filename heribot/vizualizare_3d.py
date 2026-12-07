@@ -365,6 +365,8 @@ class Twin3DWidget(QOpenGLWidget):
         # deci rot = 0 îl orientează deja înspre coridor (-Z), nu spre perete.
         self.robot_poz = np.array([0.0, 0.0, -1.0], dtype=np.float32)
         self.robot_rot = 0.0
+        # viteză liniară de glide a robotului (unități/s) — mișcare progresivă, fără teleport
+        self._viteza_glide = 2.5
 
         # Orbită cameră în modul urmărire. Valorile curente sunt „eased” spre ținte,
         # ca mișcarea să fie fluidă (fără sărituri când tragem de mouse sau când
@@ -419,16 +421,18 @@ class Twin3DWidget(QOpenGLWidget):
     def seteaza_distanta(self, distanta_m: float):
         """
         Sincronizare cu robotul fizic: poziția pe coridor vine din odometria lui
-        (distanță măsurată de encodere, în metri de la intrare). Robotul virtual
-        sare la z = -distanță; când odometria e activă, poziția nu mai e condusă
-        de ancore, doar orientarea (la schimbarea obiectivului).
+        (distanță măsurată de encodere, convertită în unități de scenă). Robotul
+        virtual glidează progresiv spre z = -distanță (fără teleport); când odometria
+        e activă, poziția nu mai e condusă de ancore, doar orientarea (la schimbarea
+        obiectivului).
         """
         with self._lock:
             self._odometrie_activ = True
-            # 1 unitate în scenă = 1 m; coridorul e z ∈ [0, -14] — clamp ca twin-ul să nu iasă din sală
+            # distanța vine în UNITĂȚI de scenă; coridorul e z ∈ [0, -14] — clamp ca
+            # twin-ul să nu iasă din sală. NU setăm robot_poz direct (fără teleport):
+            # doar ținta — robotul glidează progresiv spre ea în paintGL
             d = max(0.0, min(14.0, float(distanta_m)))
             self._tinta_poz = np.array([0.0, 0.0, -d], dtype=np.float32)
-        self.robot_poz[2] = -max(0.0, min(14.0, float(distanta_m)))
 
     def inchide(self):
         """Oprește bucla de randare (la închiderea aplicației)."""
@@ -592,9 +596,14 @@ class Twin3DWidget(QOpenGLWidget):
             tinta_poz = None if self._tinta_poz is None else self._tinta_poz.copy()
             tinta_rot = self._tinta_rot
 
-        # Glide lin spre țintă
+        # Glide progresiv spre țintă: poziție liniară cu viteză constantă (nu teleport,
+        # nu exponențial care "sare" repede), rotație eased
         if tinta_poz is not None:
-            self.robot_poz += (tinta_poz - self.robot_poz) * 0.12
+            diff = tinta_poz - self.robot_poz
+            dist = float(np.linalg.norm(diff))
+            pas = min(dist, self._viteza_glide / 60.0)  # timer ~60 fps
+            if dist > 1e-6:
+                self.robot_poz += diff * (pas / dist)
             diferenta = (tinta_rot - self.robot_rot + 180) % 360 - 180
             self.robot_rot += diferenta * 0.12
 

@@ -105,6 +105,8 @@ REGULI DE PRIORITIZARE ȘI NATURALEȚE:
 
 # --- Digital twin 3D (PySide6 nativ, încorporat în GUI) ---
 # CALE_RADACINA_PROIECT e definită mai sus (folosită și de vizualizare_3d.py pentru models/)
+# SCARA: 1 unitate în scena 3D = 15 cm în realitate (coridorul de 14 unități = 2.1 m reali)
+SCARA_UNITATE_M = 0.15
 
 # --- Robot fizic (ESP32 → Arduino), vezi firmware/ ---
 # Implicit aplicația pornește în modul ROBOT REAL (nu poate porni turul fără robot

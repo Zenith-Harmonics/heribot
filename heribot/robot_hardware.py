@@ -33,10 +33,12 @@ from config import (
     ROBOT_FIZIC_ACTIV,
     VITEZA_ROBOT,
     VIRAJ_MS,
+    SCARA_UNITATE_M,
 )
 
-# Distanțele pe coridor (în metri, de la intrare) până la fiecare obiectiv,
-# corespunzătoare pozițiilor exponatelor L1..L3 / R1..R3 din muzeu_bucovina.glb.
+# Distanțele pe coridor până la fiecare obiectiv, ÎN UNITĂȚI DE SCENĂ 3D
+# (1 unitate = SCARA_UNITATE_M = 15 cm în realitate), corespunzătoare pozițiilor
+# exponatelor L1..L3 / R1..R3 din muzeu_bucovina.glb.
 DISTANTE_OBIECTIVE = {
     1: 2.50,
     2: 2.72,
@@ -46,11 +48,11 @@ DISTANTE_OBIECTIVE = {
     6: 9.50,
 }
 
-# Limite fizice ale coridorului (scena 3D: 1 unitate = 1 m, coridorul z ∈ [0, -14]).
-# Robotul se oprește la ~0.55 m de perete/exponat, deci ținta maximă e 13.5 m.
-# Folosite ca gard-rails: niciodată nu trimitem un delta care ar depăși coridorul.
-CORIDOR_MIN_M = 0.0
-CORIDOR_MAX_M = 13.5
+# Limitele coridorului în UNITĂȚI de scenă (scena: z ∈ [0, -14]; robotul se oprește
+# la ~0.55 unități de perete/exponat, deci ținta maximă e 13.5 unități = 2.025 m reali).
+# Gard-rails: niciodată nu trimitem un delta care ar depăși coridorul.
+CORIDOR_MIN_UNIT = 0.0
+CORIDOR_MAX_UNIT = 13.5
 
 
 class RobotFizic:
@@ -75,7 +77,7 @@ class RobotFizic:
         self.conectat = False  # actualizat de _ping / este_conectat / bucla de telemetrie
         self._baza_url = ESP32_URL.rstrip("/")
         self._client = httpx.Client(timeout=5.0)
-        self._z_curenta = 0.0  # poziția curentă pe coridor, calculată din comenzi (m)
+        self._z_curenta = 0.0  # poziția curentă pe coridor, calculată din comenzi (UNITĂȚI de scenă)
         self._distanta_telemetrie: float | None = None  # ultima distanță raportată de encodere
         self._lock = threading.Lock()
         self._telemetrie_event = threading.Event()
@@ -150,22 +152,23 @@ class RobotFizic:
             self._z_curenta = 0.0
         return ok
 
-    def drive_meters(self, metri: float) -> bool:
-        """Deplasare exactă înainte/înapoi (M<metri>) — blocantă pe Arduino, nu pe noi."""
-        if not self.activ or abs(metri) < 0.01:
+    def drive_meters(self, metri_real: float) -> bool:
+        """Deplasare exactă (M<metri>) — ÎN METRI REALI hacia hardware; blocantă pe
+        Arduino, nu pe noi. Poziția internă o ținem în unități de scenă."""
+        if not self.activ or abs(metri_real) < 0.005:
             return False
         try:
             r = self._client.get(
                 f"{self._baza_url}/move",
-                params={"meters": f"{metri:.3f}", "speed": VITEZA_ROBOT},
+                params={"meters": f"{metri_real:.3f}", "speed": VITEZA_ROBOT},
             )
             r.raise_for_status()
             with self._lock:
-                self._z_curenta += metri
-            self._log(f"Deplasare {metri:+.2f} m (poziție curentă ~{self._z_curenta:.2f} m)")
+                self._z_curenta += metri_real / SCARA_UNITATE_M
+            self._log(f"Deplasare {metri_real:+.3f} m reali (poziție curentă ~{self._z_curenta:.2f} unități)")
             return True
         except httpx.HTTPError as e:
-            self._log(f"Eroare deplasare {metri} m: {e}")
+            self._log(f"Eroare deplasare {metri_real} m: {e}")
             return False
 
     def viraj(self, directie: str, dur_ms: int | None = None):
@@ -185,6 +188,23 @@ class RobotFizic:
 
         threading.Thread(target=_executa, daemon=True, name="robot-viraj").start()
 
+    def intoarcere_180(self, directie: str = "L"):
+        """
+        Rotire 180° (două viraje de 90°) — NU dăm cu spatele, nu avem senzori pe spate.
+        Rulează în thread separat.
+        """
+        if not self.activ:
+            return
+
+        def _executa():
+            for _ in range(2):
+                self.cmd(directie)
+                time.sleep(VIRAJ_MS / 1000.0)
+                self.cmd("S")
+                time.sleep(0.25)
+
+        threading.Thread(target=_executa, daemon=True, name="robot-180").start()
+
     # --- Integrare tur muzeal ---------------------------------------------------
 
     def mergi_la_obiectiv(self, obiectiv: dict, index: int, total: int):
@@ -198,24 +218,35 @@ class RobotFizic:
         if id_ob not in DISTANTE_OBIECTIVE:
             return
         with self._lock:
-            # dacă avem telemetrie de la encodere, ea e sursa de adevăr; altfel folosim
-            # poziția calculată din comenzile trimise
+            # dacă avem telemetrie de la encodere, ea e sursa de adevăr (deja convertită
+            # în unități de scenă); altfel folosim poziția calculată din comenzi
             baza = self._distanta_telemetrie if self._distanta_telemetrie is not None else self._z_curenta
-            if baza < CORIDOR_MIN_M - 0.5 or baza > CORIDOR_MAX_M + 0.5:
+            if baza < CORIDOR_MIN_UNIT - 0.5 or baza > CORIDOR_MAX_UNIT + 0.5:
                 # telemetrie în afara coridorului = probabil stricată; revenim la poziția din comenzi
                 self._log(
-                    f"Telemetrie în afara coridorului ({baza:.2f} m) — ignorată, folosesc poziția din comenzi ({self._z_curenta:.2f} m)."
+                    f"Telemetrie în afara coridorului ({baza:.2f} unități) — ignorată, folosesc poziția din comenzi ({self._z_curenta:.2f} unități)."
                 )
                 baza = self._z_curenta
-            delta = DISTANTE_OBIECTIVE[id_ob] - baza
+            delta = DISTANTE_OBIECTIVE[id_ob] - baza  # delta în UNITĂȚI de scenă
             # gard-rail: niciodată în afara coridorului
-            delta_limitat = max(CORIDOR_MIN_M - baza, min(CORIDOR_MAX_M - baza, delta))
+            delta_limitat = max(CORIDOR_MIN_UNIT - baza, min(CORIDOR_MAX_UNIT - baza, delta))
         if abs(delta_limitat - delta) > 0.01:
             self._log(
-                f"Delta {delta:+.2f} m limitat la {delta_limitat:+.2f} m "
-                f"(coridor [{CORIDOR_MIN_M}, {CORIDOR_MAX_M}] m, bază {baza:.2f} m) — robotul nu iese din sală."
+                f"Delta {delta:+.2f} unități limitat la {delta_limitat:+.2f} "
+                f"(coridor [{CORIDOR_MIN_UNIT}, {CORIDOR_MAX_UNIT}] unități, bază {baza:.2f}) — robotul nu iese din sală."
             )
-        self.drive_meters(delta_limitat)
+        if delta_limitat < -0.01:
+            # NU dăm cu spatele (fără senzori pe spate): rotire 180°, mergem ÎNAINTE, rotire înapoi
+            self._log(
+                f"Deplasare înapoi cu {abs(delta_limitat):.2f} unități ({abs(delta_limitat) * SCARA_UNITATE_M:.3f} m reali) "
+                "-> manevră 180° + mers înainte (fără recul)."
+            )
+            self.intoarcere_180()
+            time.sleep(2 * VIRAJ_MS / 1000.0 + 0.6)
+            self.drive_meters(abs(delta_limitat) * SCARA_UNITATE_M)
+            self.intoarcere_180()
+        else:
+            self.drive_meters(delta_limitat * SCARA_UNITATE_M)  # unități -> metri reali
         parte = str(obiectiv.get("parte", "")).lower()
         self.viraj("L" if "stânga" in parte or "stanga" in parte else "R")
         self._log(f"Merg la obiectivul {id_ob} ({obiectiv.get('nume', '')}, partea {obiectiv.get('parte', '?')})")
@@ -236,7 +267,9 @@ class RobotFizic:
     def _proceseaza_status(self, stare: dict):
         """Procesează un pachet de telemetrie (din /status sau din stream-ul SSE /events)."""
         self.conectat = True
-        self._distanta_telemetrie = float(stare.get("distance_m", 0.0))
+        # telemetria vine în METRI REALI de la encodere; aplicația lucrează în UNITĂȚI
+        # de scenă (1 unitate = SCARA_UNITATE_M = 15 cm), deci convertim aici
+        self._distanta_telemetrie = float(stare.get("distance_m", 0.0)) / SCARA_UNITATE_M
         if self.on_pozitie:
             try:
                 self.on_pozitie(
