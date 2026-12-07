@@ -47,6 +47,16 @@ VOCE_GHID = "ro-RO-EmilNeural"
 VOCI_DISPONIBILE = [VOCE_GHID, "ro-RO-AlinaNeural", "ro-RO-EmilNeural"]
 CACHE_DIR = "cache_audio"
 
+CORESPONDENT_OPUS = {
+    1: 2, 2: 1,
+    3: 4, 4: 3,
+    5: 6, 6: 5,
+}
+
+# --- Navigare vizuală (telefon / RTSP / DroidCam) ---
+CAMERA_URL = os.environ.get("HERIBOT_CAMERA_URL", "rtsp://admin:oaEeOA@10.10.10.143:8556")
+VITEZA_CAUTARE_QR = int(os.environ.get("HERIBOT_VITEZA_CAUTARE", "115"))  # viteză mai mică pt. citire clară QR
+
 CUVINTE_INTRERUPERE = [
     "stop",
     "top",
