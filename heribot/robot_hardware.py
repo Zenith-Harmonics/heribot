@@ -90,6 +90,7 @@ class RobotFizic:
         self._baza_absoluta = 0.0        # poziția absolută (unități) la începutul ultimului M
         self._semn_telemetrie = 1        # +1 robot orientat înainte, -1 după manevră 180°
         self._sens_deplasare = 1         # orientarea curentă a robotului (se inversează la fiecare 180°)
+        self._heading_comandat = 0.0     # heading CUMULAT din virajele comandate (grade, 0 = spre interiorul coridorului)
         self._ultima_telemetrie_bruta_m: float | None = None
         self._slip_ema = 1.0              # factor de alunecare învățat (ground/encodere), EMA
         self._ultima_comanda_m = 0.0      # ultimul M comandat (m) — pt. măsurarea slip-ului
@@ -168,15 +169,40 @@ class RobotFizic:
             self._baza_absoluta = 0.0
             self._semn_telemetrie = 1
             self._sens_deplasare = 1
+            self._heading_comandat = 0.0
             self._ultima_telemetrie_bruta_m = 0.0
             self._distanta_telemetrie = 0.0
         return ok
+
+    def _roteste_comandat(self, grade: float):
+        """ Marchează o rotație COMANDATĂ (nu neapărat executată perfect) și anunță twin-ul. """
+        with self._lock:
+            self._heading_comandat = (self._heading_comandat + grade) % 360.0
+        if self.on_rotatie:
+            self.on_rotatie(grade)
+
+    def _poz_din_telemetrie_bruta(self, bruta_m: float) -> float:
+        """
+        Reconstruiește poziția absolută (unități) din contorul brut de encodere.
+        Encoderele supra-raportează când roțile alunecă, deci scalăm cu factorul de
+        slip învățat (EMA) — altfel twin-ul ar depăși fizicul în timpul deplasării.
+        Rezultatul e întotdeauna limitat în interiorul coridorului (guard-rail hard).
+        """
+        with self._lock:
+            poz = self._baza_absoluta + self._semn_telemetrie * bruta_m * self._slip_ema / SCARA_UNITATE_M
+            poz_limitat = min(CORIDOR_UNIT, max(CORIDOR_MIN_UNIT, poz))
+            if abs(poz_limitat - poz) > 0.01:
+                self._log(
+                    f"Poziție din telemetrie {poz:.2f} unități limitată la {poz_limitat:.2f} "
+                    f"(coridor [{CORIDOR_MIN_UNIT}, {CORIDOR_UNIT}]) — twin-ul nu iese din sală."
+                )
+            return poz_limitat
 
     def _pozitie_absoluta_curenta(self) -> float:
         """Poziția absolută pe coridor (unități de scenă), din telemetrie sau din comenzi."""
         with self._lock:
             if self._ultima_telemetrie_bruta_m is not None:
-                return self._baza_absoluta + self._semn_telemetrie * self._ultima_telemetrie_bruta_m / SCARA_UNITATE_M
+                return self._poz_din_telemetrie_bruta(self._ultima_telemetrie_bruta_m)
             return self._z_curenta
 
     def drive_meters(self, metri_real: float) -> bool:
@@ -219,8 +245,7 @@ class RobotFizic:
         if not self.activ:
             return
         stanga = directie == "L"
-        if self.on_rotatie:
-            self.on_rotatie(90.0 if stanga else -90.0)  # unghi comandat (estimat)
+        self._roteste_comandat(90.0 if stanga else -90.0)  # unghi comandat (estimat)
         self.cmd("Q" if stanga else "P")
         t0 = time.time()
         while time.time() - t0 < 0.8:
@@ -249,8 +274,7 @@ class RobotFizic:
             self.viraj(directie)
             self._asteapta_idle(8.0)
             time.sleep(0.2)
-        if self.on_rotatie:
-            self.on_rotatie(180.0 if directie == "L" else -180.0)  # 2×90° comandat
+        # fiecare viraj() de mai sus marchează deja +90° în _heading_comandat și la twin
         with self._lock:
             self._sens_deplasare *= -1  # după 180°, „înainte” = sens opus pe coridor
 
@@ -282,8 +306,7 @@ class RobotFizic:
             # err < 0: prea aproape => supra-rotit => pași în direcția opusă
             directie_pas = directie if err > 0 else ("R" if stanga else "L")
             pas_ms = max(80.0, VIRAJ_MS * min(20.0, abs(err) * 2.0) / 90.0)
-            if self.on_rotatie:
-                self.on_rotatie((90.0 if directie_pas == "L" else -90.0) * (pas_ms / max(1.0, VIRAJ_MS)))
+            self._roteste_comandat((90.0 if directie_pas == "L" else -90.0) * (pas_ms / max(1.0, VIRAJ_MS)))
             self.cmd("L" if directie_pas == "L" else "R")
             time.sleep(pas_ms / 1000.0)
             self.cmd("S")
@@ -300,27 +323,46 @@ class RobotFizic:
         cunoscută CORIDOR_REAL_M). Față înăuntru: poz = coridor − front; față spre
         intrare: pos = front. Corectăm baza absolută și învățăm factorul de slip (EMA)
         pentru a pre-compensa următoarea deplasare M.
+
+        Validări (fără ele twin-ul sare „prea departe"):
+        - front_cm e de încredere DOAR când robotul e orientat ALUNGAT pe coridor
+          (heading comandat % 180 == 0); orientat lateral, senzorul vede exponatul
+          (~8 cm), nu capătul coridorului.
+        - fc trebuie să fie în (5, CORIDOR_REAL_M*100 + 5) cm — peste lungimea
+          coridorului înseamnă că senzorul vede în gol (ușă deschisă) sau e zgomot.
+        - corecția mai mare de 2.5 unități e suspectă (trecător în fața senzorului).
         """
         st = self.status()
         if not st:
             return
         fc = st.get("front_cm", -1)
         with self._lock:
-            if fc is None or not (5 < fc < 250):
+            heading = round(self._heading_comandat) % 360
+            if heading % 180 != 0:
+                self._log(f"Corecție din perete sărită: robotul e orientat lateral (heading {heading}°) — front_cm nu vede capătul coridorului.")
                 return
-            if self._sens_deplasare == 1:   # orientat spre interiorul coridorului
+            if fc is None or not (5 < fc < CORIDOR_REAL_M * 100.0 + 5.0):
+                self._log(f"Corecție din perete sărită: front_cm={fc} în afara intervalului valid (5..{CORIDOR_REAL_M * 100.0 + 5.0:.0f} cm).")
+                return
+            if heading == 0:               # orientat spre interiorul coridorului
                 poz_m = CORIDOR_REAL_M - fc / 100.0
-            else:                             # orientat spre intrare
+            else:                          # heading 180 — orientat spre intrare
                 poz_m = fc / 100.0
             poz_unit = poz_m / SCARA_UNITATE_M
-            # estimarea curentă din telemetrie (NU câmpul vechi — poate fi dinainte de M)
+            if not (CORIDOR_MIN_UNIT - 0.5 <= poz_unit <= CORIDOR_UNIT + 0.5):
+                self._log(f"Corecție din perete sărită: poziția rezultată {poz_unit:.2f} unități e în afara coridorului.")
+                return
+            # estimarea curentă din telemetrie (scalată cu slip, ca afișajul)
             bruta = float(st.get("distance_m", 0.0))
-            estimat = self._baza_absoluta + self._semn_telemetrie * bruta / SCARA_UNITATE_M
+            estimat = self._baza_absoluta + self._semn_telemetrie * bruta * self._slip_ema / SCARA_UNITATE_M
             corectie = poz_unit - estimat
             if abs(corectie) <= 0.03:
                 return
+            if abs(corectie) > 2.5:
+                self._log(f"Corecție din perete prea mare ({corectie:+.2f} unități, front_cm={fc:.0f} cm) — probabil senzorul a văzut altceva; ignorată.")
+                return
             self._baza_absoluta += corectie
-            self._distanta_telemetrie = poz_unit
+            self._distanta_telemetrie = min(CORIDOR_UNIT, max(CORIDOR_MIN_UNIT, poz_unit))
             self._ultima_telemetrie_bruta_m = bruta
             # slip învățat: deplasare reală (din perete) vs comandată la ultimul M
             if self._poz_inainte_m is not None and abs(self._ultima_comanda_m) > 0.05:
@@ -419,7 +461,8 @@ class RobotFizic:
         bruta_m = float(stare.get("distance_m", 0.0))
         with self._lock:
             self._ultima_telemetrie_bruta_m = bruta_m
-            self._distanta_telemetrie = self._baza_absoluta + self._semn_telemetrie * bruta_m / SCARA_UNITATE_M
+            # scalat cu slip_ema + limitat în coridor (vezi _poz_din_telemetrie_bruta)
+            self._distanta_telemetrie = self._poz_din_telemetrie_bruta(bruta_m)
         if self.on_pozitie:
             try:
                 self.on_pozitie(
