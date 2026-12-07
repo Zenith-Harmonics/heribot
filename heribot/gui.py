@@ -15,6 +15,7 @@ from PySide6.QtWidgets import (
     QProgressBar,
     QComboBox,
     QSizePolicy,
+    QSplitter,
 )
 
 from .vizualizare_3d import Twin3DWidget
@@ -332,20 +333,24 @@ class HeribotGUI(QWidget):
 
         root_layout.addWidget(header)
 
-        # === CORP PRINCIPAL (2 COLOANE) ===
+        # === CORP PRINCIPAL (3 zone redimensionabile: bară laterală | twin 3D | panou drept) ===
         body_widget = QWidget()
         body_layout = QHBoxLayout(body_widget)
         body_layout.setContentsMargins(20, 16, 20, 20)
-        body_layout.setSpacing(16)
 
-        # --- COLOANA STÂNGĂ ---
-        left_col = QVBoxLayout()
+        splitter = QSplitter(Qt.Orientation.Horizontal)
+        splitter.setChildrenCollapsible(False)
+
+        # --- BARA LATERALĂ STÂNGA (avatar + control rapid), lățime fixă ---
+        sidebar = QWidget()
+        sidebar.setFixedWidth(300)
+        left_col = QVBoxLayout(sidebar)
+        left_col.setContentsMargins(0, 0, 0, 0)
         left_col.setSpacing(14)
 
         # Card Avatar
         avatar_card = QFrame()
         avatar_card.setObjectName("Card")
-        avatar_card.setFixedWidth(304)
         avatar_layout = QVBoxLayout(avatar_card)
         avatar_layout.setContentsMargins(18, 16, 18, 16)
         avatar_layout.setAlignment(Qt.AlignmentFlag.AlignCenter)
@@ -369,7 +374,6 @@ class HeribotGUI(QWidget):
         # Card Control Rapid
         ctrl_card = QFrame()
         ctrl_card.setObjectName("Card")
-        ctrl_card.setFixedWidth(304)
         ctrl_layout = QVBoxLayout(ctrl_card)
         ctrl_layout.setContentsMargins(18, 16, 18, 16)
         ctrl_layout.setSpacing(9)
@@ -427,11 +431,13 @@ class HeribotGUI(QWidget):
 
         ctrl_layout.addStretch()
         left_col.addWidget(ctrl_card)
+        left_col.addStretch()
 
-        # Card digital twin 3D live, în panoul principal (în stânga, sub controale)
+        splitter.addWidget(sidebar)
+
+        # --- ZONA CENTRALĂ: digital twin 3D live, cel mai mare panou (ocupă tot spațiul rămas) ---
         card_3d = QFrame()
         card_3d.setObjectName("Card")
-        card_3d.setFixedWidth(304)
         layout_3d = QVBoxLayout(card_3d)
         layout_3d.setContentsMargins(12, 10, 12, 12)
         layout_3d.setSpacing(8)
@@ -447,14 +453,15 @@ class HeribotGUI(QWidget):
         header_3d.addWidget(self.btn_camera_3d)
         layout_3d.addLayout(header_3d)
 
-        self.twin_widget.setMinimumHeight(240)
+        self.twin_widget.setMinimumSize(480, 360)
         layout_3d.addWidget(self.twin_widget, stretch=1)
-        left_col.addWidget(card_3d)
+        splitter.addWidget(card_3d)
 
-        body_layout.addLayout(left_col)
-
-        # --- COLOANA DREAPTĂ ---
-        right_col = QVBoxLayout()
+        # --- PANOUL DREPT (obiectiv curent + chat) ---
+        right_panel = QWidget()
+        right_panel.setFixedWidth(430)
+        right_col = QVBoxLayout(right_panel)
+        right_col.setContentsMargins(0, 0, 0, 0)
         right_col.setSpacing(14)
 
         # Card Obiectiv Curent
@@ -532,7 +539,17 @@ class HeribotGUI(QWidget):
         chat_layout.addLayout(input_row)
         right_col.addWidget(chat_card)
 
-        body_layout.addLayout(right_col)
+        splitter.addWidget(right_panel)
+
+        # Împărțire inițială: bară îngustă, twin 3D mare în centru, chat în dreapta.
+        # Stretch factor 1 doar pe centru => tot spațiul suplimentar (ex. la maximizare)
+        # merge către panoul 3D; utilizatorul poate oricum trage de handlerele splitter-ului.
+        splitter.setStretchFactor(0, 0)
+        splitter.setStretchFactor(1, 1)
+        splitter.setStretchFactor(2, 0)
+        splitter.setSizes([300, 800, 430])
+
+        body_layout.addWidget(splitter)
         root_layout.addWidget(body_widget)
 
         self._actualizeaza_stil_butoane_mod()
