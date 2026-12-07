@@ -2,34 +2,42 @@
 #include <WebServer.h>
 #include <ESPmDNS.h>
 
-const char* ssid = "******";
-const char* password = "********";
+const char* ssid = "**";
+const char* password = "***";
 
 WebServer server(80);
 
-// Latest telemetry received from Arduino UNO
-float currentDistanceM = 0.0;
-float targetDistanceM  = 0.0;
-int   currentSpeed     = 160;
-String currentState    = "IDLE";
-String uartRxBuffer    = "";
+// Live telemetry state from Arduino UNO
+float currentDistanceM  = 0.0;
+float targetDistanceM   = 0.0;
+float remainingDistanceM = 0.0;
+float frontObstacleCm   = -1.0;
+int   currentSpeed      = 160;
+String currentState     = "IDLE";
+String lastEvent        = "BOOT";
+String uartRxBuffer     = "";
+
+// Connected Server-Sent Events (SSE) stream clients (supports up to 4 simultaneous external apps)
+#define MAX_SSE_CLIENTS 4
+WiFiClient sseClients[MAX_SSE_CLIENTS];
 
 const char INDEX_HTML[] PROGMEM = R"rawliteral(
 <!DOCTYPE html>
 <html>
 <head>
   <meta name="viewport" content="width=device-width, initial-scale=1, user-scalable=no">
-  <title>Heribot Control</title>
+  <title>Heribot Live Stream Control</title>
   <style>
     body { font-family: sans-serif; text-align: center; background: #18181b; color: #fff; margin: 0; padding: 18px; }
     h2 { margin: 0 0 8px 0; }
-    .telemetry { background: #27272a; border-radius: 12px; padding: 12px; max-width: 320px; margin: 10px auto; font-size: 15px; }
-    .dist-val { font-size: 26px; font-weight: bold; color: #4ade80; }
+    .telemetry { background: #27272a; border-radius: 12px; padding: 12px; max-width: 330px; margin: 10px auto; font-size: 14px; }
+    .dist-val { font-size: 28px; font-weight: bold; color: #4ade80; }
+    .badge { display: inline-block; padding: 3px 10px; border-radius: 999px; font-weight: bold; font-size: 12px; background: #3f3f46; margin-top: 6px; }
     .grid { display: grid; grid-template-columns: repeat(3, 95px); gap: 12px; justify-content: center; margin: 18px auto; }
     button { height: 80px; font-size: 17px; font-weight: bold; border: none; border-radius: 14px; background: #2563eb; color: white; touch-action: none; user-select: none; -webkit-user-select: none; cursor: pointer; }
     button:active { background: #1d4ed8; transform: scale(0.96); }
     .stop { background: #dc2626; }
-    .row { margin: 12px auto; max-width: 320px; display: flex; gap: 8px; justify-content: center; }
+    .row { margin: 12px auto; max-width: 330px; display: flex; gap: 8px; justify-content: center; }
     .row button { height: 44px; flex: 1; font-size: 14px; background: #3f3f46; }
     input[type="number"] { width: 110px; height: 42px; border-radius: 10px; border: 1px solid #52525b; background: #27272a; color: #fff; font-size: 16px; text-align: center; }
     .go-btn { background: #16a34a !important; }
@@ -38,8 +46,9 @@ const char INDEX_HTML[] PROGMEM = R"rawliteral(
 <body>
   <h2>Heribot Control</h2>
   <div class="telemetry">
-    <div>Distance: <span class="dist-val" id="dist">0.000</span> m</div>
-    <div id="state">State: IDLE | Speed: 160</div>
+    <div>Moved: <span class="dist-val" id="dist">0.000</span> m</div>
+    <div id="sub">Target: 0.000 m | Left: 0.000 m | Front: -- cm</div>
+    <div class="badge" id="stateBadge">STATE: IDLE (BOOT)</div>
   </div>
 
   <div class="grid">
@@ -102,19 +111,50 @@ const char INDEX_HTML[] PROGMEM = R"rawliteral(
       }
     }
 
-    setInterval(() => {
-      fetch('/status')
-        .then(r => r.json())
-        .then(d => {
-          document.getElementById('dist').innerText = d.distance_m.toFixed(3);
-          document.getElementById('state').innerText = 'State: ' + d.state + ' | Speed: ' + d.speed;
-        })
-        .catch(() => {});
-    }, 300);
+    // Real-time push stream via Server-Sent Events (/events)
+    const evtSource = new EventSource('/events');
+    evtSource.onmessage = (e) => {
+      const d = JSON.parse(e.data);
+      document.getElementById('dist').innerText = d.distance_m.toFixed(3);
+      const frontTxt = d.front_cm > 0 ? d.front_cm.toFixed(1) + ' cm' : 'Clear';
+      document.getElementById('sub').innerText =
+        `Target: ${d.target_m.toFixed(3)} m | Left: ${d.remaining_m.toFixed(3)} m | Front: ${frontTxt}`;
+      const badge = document.getElementById('stateBadge');
+      badge.innerText = `STATE: ${d.state} (${d.event})`;
+      badge.style.background =
+        d.event === 'TARGET_REACHED' ? '#16a34a' :
+        d.state === 'OBSTACLE_WAIT' ? '#d97706' :
+        d.state === 'IDLE' ? '#3f3f46' : '#2563eb';
+    };
   </script>
 </body>
 </html>
 )rawliteral";
+
+String buildStatusJson() {
+  String json = "{";
+  json += "\"robot\":\"Heribot\",";
+  json += "\"distance_m\":"  + String(currentDistanceM, 3)   + ",";
+  json += "\"target_m\":"    + String(targetDistanceM, 3)    + ",";
+  json += "\"remaining_m\":" + String(remainingDistanceM, 3) + ",";
+  json += "\"front_cm\":"    + String(frontObstacleCm, 1)    + ",";
+  json += "\"speed\":"       + String(currentSpeed)          + ",";
+  json += "\"state\":\""     + currentState                  + "\",";
+  json += "\"event\":\""     + lastEvent                     + "\"";
+  json += "}";
+  return json;
+}
+
+void broadcastSSE(const String& json) {
+  String payload = "event: message\ndata: " + json + "\n\n";
+  for (int i = 0; i < MAX_SSE_CLIENTS; i++) {
+    if (sseClients[i] && sseClients[i].connected()) {
+      sseClients[i].print(payload);
+    } else if (sseClients[i]) {
+      sseClients[i].stop();
+    }
+  }
+}
 
 void addCorsHeaders() {
   server.sendHeader("Access-Control-Allow-Origin", "*");
@@ -131,7 +171,28 @@ void handleRoot() {
   server.send_P(200, "text/html", INDEX_HTML);
 }
 
-// Endpoint 1: Raw command (/cmd?c=F, /cmd?c=M1.0, /cmd?c=S, /cmd?c=C, /cmd?c=V180)
+// Live SSE Streaming Endpoint: GET /events
+void handleEvents() {
+  WiFiClient client = server.client();
+  client.println("HTTP/1.1 200 OK");
+  client.println("Content-Type: text/event-stream");
+  client.println("Cache-Control: no-cache");
+  client.println("Connection: keep-alive");
+  client.println("Access-Control-Allow-Origin: *");
+  client.println();
+  client.print("data: " + buildStatusJson() + "\n\n");
+
+  for (int i = 0; i < MAX_SSE_CLIENTS; i++) {
+    if (!sseClients[i] || !sseClients[i].connected()) {
+      sseClients[i] = client;
+      return;
+    }
+  }
+  // Replace oldest slot if all 4 slots are full
+  sseClients[0].stop();
+  sseClients[0] = client;
+}
+
 void handleCmd() {
   addCorsHeaders();
   if (server.hasArg("c")) {
@@ -146,7 +207,6 @@ void handleCmd() {
   server.send(400, "application/json", "{\"ok\":false,\"error\":\"Missing parameter c\"}");
 }
 
-// Endpoint 2: Clean REST endpoint (/move?dir=forward&speed=180 or /move?meters=1.5)
 void handleMove() {
   addCorsHeaders();
   if (server.hasArg("speed")) {
@@ -182,48 +242,47 @@ void handleMove() {
   server.send(400, "application/json", "{\"ok\":false,\"error\":\"Provide dir or meters\"}");
 }
 
-// Endpoint 3: Reset distance to 0.000m (/reset)
 void handleReset() {
   addCorsHeaders();
   Serial1.println("C");
   server.send(200, "application/json", "{\"ok\":true,\"robot\":\"Heribot\",\"distance_m\":0.0}");
 }
 
-// Endpoint 4: Live JSON telemetry (/status)
 void handleStatus() {
   addCorsHeaders();
-  String json = "{";
-  json += "\"robot\":\"Heribot\",";
-  json += "\"distance_m\":" + String(currentDistanceM, 3) + ",";
-  json += "\"target_m\":"   + String(targetDistanceM, 3)  + ",";
-  json += "\"speed\":"      + String(currentSpeed)        + ",";
-  json += "\"state\":\""    + currentState                + "\"";
-  json += "}";
-  server.send(200, "application/json", json);
+  server.send(200, "application/json", buildStatusJson());
 }
 
 void parseArduinoLine(String line) {
   line.trim();
-  // Expected format: DATA,<distance_m>,<target_m>,<speed>,<state>
+  // Format: DATA,<distance_m>,<target_m>,<remaining_m>,<front_cm>,<speed>,<state>,<event>
   if (!line.startsWith("DATA,")) return;
 
-  int p1 = line.indexOf(',', 5);
-  int p2 = line.indexOf(',', p1 + 1);
-  int p3 = line.indexOf(',', p2 + 1);
-  if (p1 < 0 || p2 < 0 || p3 < 0) return;
+  int idx[7];
+  int start = 5;
+  for (int i = 0; i < 6; i++) {
+    idx[i] = line.indexOf(',', start);
+    if (idx[i] < 0) return;
+    start = idx[i] + 1;
+  }
 
-  currentDistanceM = line.substring(5, p1).toFloat();
-  targetDistanceM  = line.substring(p1 + 1, p2).toFloat();
-  currentSpeed     = line.substring(p2 + 1, p3).toInt();
-  currentState     = line.substring(p3 + 1);
+  currentDistanceM   = line.substring(5, idx[0]).toFloat();
+  targetDistanceM    = line.substring(idx[0] + 1, idx[1]).toFloat();
+  remainingDistanceM = line.substring(idx[1] + 1, idx[2]).toFloat();
+  frontObstacleCm    = line.substring(idx[2] + 1, idx[3]).toFloat();
+  currentSpeed       = line.substring(idx[3] + 1, idx[4]).toInt();
+  currentState       = line.substring(idx[4] + 1, idx[5]);
+  lastEvent          = line.substring(idx[5] + 1);
+
+  // Immediately push every Arduino update to all connected SSE stream listeners
+  broadcastSSE(buildStatusJson());
 }
 
 void setup() {
   Serial.begin(115200);
   delay(1500);
-  Serial.println("Starting Heribot Controller + REST API...");
+  Serial.println("Starting Heribot Controller + Live SSE Stream...");
 
-  // RX = GPIO 20, TX = GPIO 21
   Serial1.begin(9600, SERIAL_8N1, 20, 21);
 
   WiFi.mode(WIFI_STA);
@@ -244,6 +303,8 @@ void setup() {
   }
 
   server.on("/", HTTP_GET, handleRoot);
+  server.on("/events", HTTP_GET, handleEvents);
+  server.on("/events", HTTP_OPTIONS, handleOptions);
   server.on("/cmd", HTTP_GET, handleCmd);
   server.on("/cmd", HTTP_OPTIONS, handleOptions);
   server.on("/move", HTTP_GET, handleMove);
