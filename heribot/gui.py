@@ -15,7 +15,6 @@ from PySide6.QtWidgets import (
     QProgressBar,
     QComboBox,
     QSizePolicy,
-    QTabWidget,
 )
 
 from .vizualizare_3d import Twin3DWidget
@@ -299,10 +298,7 @@ class HeribotGUI(QWidget):
         self.timer_animatie.start(45)
 
     def _construieste_interfata(self):
-        # === FILE CU TAB-URI: panoul ghidului + digital twin 3D live ===
-        self.tabs = QTabWidget()
-        pagina_principala = QWidget()
-        root_layout = QVBoxLayout(pagina_principala)
+        root_layout = QVBoxLayout(self)
         root_layout.setContentsMargins(0, 0, 0, 0)
         root_layout.setSpacing(0)
 
@@ -432,6 +428,29 @@ class HeribotGUI(QWidget):
         ctrl_layout.addStretch()
         left_col.addWidget(ctrl_card)
 
+        # Card digital twin 3D live, în panoul principal (în stânga, sub controale)
+        card_3d = QFrame()
+        card_3d.setObjectName("Card")
+        card_3d.setFixedWidth(304)
+        layout_3d = QVBoxLayout(card_3d)
+        layout_3d.setContentsMargins(12, 10, 12, 12)
+        layout_3d.setSpacing(8)
+
+        header_3d = QHBoxLayout()
+        lbl_3d = QLabel("🗺️ MUZEU 3D (live)")
+        lbl_3d.setObjectName("SectionHeader")
+        header_3d.addWidget(lbl_3d)
+        header_3d.addStretch()
+        self.btn_camera_3d = QPushButton("🎥 Urmărire")
+        self.btn_camera_3d.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_camera_3d.clicked.connect(self._click_camera_3d)
+        header_3d.addWidget(self.btn_camera_3d)
+        layout_3d.addLayout(header_3d)
+
+        self.twin_widget.setMinimumHeight(240)
+        layout_3d.addWidget(self.twin_widget, stretch=1)
+        left_col.addWidget(card_3d)
+
         body_layout.addLayout(left_col)
 
         # --- COLOANA DREAPTĂ ---
@@ -516,47 +535,18 @@ class HeribotGUI(QWidget):
         body_layout.addLayout(right_col)
         root_layout.addWidget(body_widget)
 
-        self.tabs.addTab(pagina_principala, "🎛️ Panou ghid")
-        self.tabs.addTab(self._construieste_tab_3d(), "🗺️ Muzeu 3D (live)")
-        layout_extern = QVBoxLayout(self)
-        layout_extern.setContentsMargins(0, 0, 0, 0)
-        layout_extern.addWidget(self.tabs)
-
         self._actualizeaza_stil_butoane_mod()
         self._actualizeaza_stil_butoane_mic()
 
-    def _construieste_tab_3d(self) -> QWidget:
-        """Tab-ul cu digital twin-ul 3D: widget OpenGL live + buton de comutare cameră."""
-        pagina = QWidget()
-        layout = QVBoxLayout(pagina)
-        layout.setContentsMargins(8, 8, 8, 8)
-
-        bara = QHBoxLayout()
-        lbl = QLabel("DIGITAL TWIN 3D — poziția robotului în muzeu, live")
-        lbl.setObjectName("SubtitleLabel")
-        bara.addWidget(lbl)
-        bara.addStretch()
-
-        self.btn_camera_3d = QPushButton("🎥 Cameră: Urmărire robot")
-        self.btn_camera_3d.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.btn_camera_3d.clicked.connect(self._click_camera_3d)
-        bara.addWidget(self.btn_camera_3d)
-        layout.addLayout(bara)
-
-        layout.addWidget(self.twin_widget, stretch=1)
-        return pagina
-
     def _click_camera_3d(self):
         """Comută camera twin-ului între urmărire robot și vedere de ansamblu."""
-        actual = "ansamblu" if self.btn_camera_3d.text().endswith("Ansamblu") else "urmarire"
+        actual = "ansamblu" if self.btn_camera_3d.text() == "🎥 Ansamblu" else "urmarire"
         nou = "urmarire" if actual == "ansamblu" else "ansamblu"
         self.twin_widget.seteaza_camera(nou)
-        self.btn_camera_3d.setText(
-            "🎥 Cameră: Urmărire robot" if nou == "urmarire" else "🎥 Cameră: Ansamblu"
-        )
+        self.btn_camera_3d.setText("🎥 Urmărire" if nou == "urmarire" else "🎥 Ansamblu")
 
     def _configureaza_scurtaturi(self):
-        # F11 comută full screen on/off (implicit e full screen, vezi main.py)
+        # F11 comută între maximized și normal (implicit e maximized, vezi main.py)
         sc_full = QShortcut(QKeySequence(Qt.Key.Key_F11), self)
         sc_full.activated.connect(self._toggle_fullscreen)
 
@@ -676,10 +666,11 @@ class HeribotGUI(QWidget):
             self.entry_intrebare.setFocus()
 
     def _toggle_fullscreen(self):
-        if self.isFullScreen():
+        # F11 comută între maximized (cu decorații de fereastră) și normal
+        if self.isMaximized():
             self.showNormal()
         else:
-            self.showFullScreen()
+            self.showMaximized()
 
     def _on_space_shortcut(self):
         if not self.entry_intrebare.hasFocus():
