@@ -1,6 +1,9 @@
 __pycache__/
 *.pyc
-cache_audio/
-Python/cache_audio/
 .env
-Python/.env
+.venv/
+.idea/
+cache_audio/
+build/
+dist/
+*.egg-info/
