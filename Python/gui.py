@@ -245,6 +245,7 @@ class HeribotGUI(QWidget):
         on_toggle_mic_fn,
         mod_test_initial: bool = True,
         mic_activ_initial: bool = True,
+        on_stare_3d_fn=None,
     ):
         super().__init__()
         self.comenzi_ui = comenzi_ui
@@ -253,6 +254,8 @@ class HeribotGUI(QWidget):
         self.on_opreste_audio = on_opreste_audio_fn
         self.on_comuta_mod = on_comuta_mod_fn
         self.on_toggle_mic = on_toggle_mic_fn
+        # Callback către digital twin-ul 3D live (setat de controller după creare)
+        self.on_stare_3d = on_stare_3d_fn
 
         self.mod_test = mod_test_initial
         self.mic_activ = mic_activ_initial
@@ -512,6 +515,8 @@ class HeribotGUI(QWidget):
     def seteaza_stare(self, stare: str, text_afisat: str, sub_text: str = "", nivel: float = 0.0):
         self.stare_curenta = stare
         self.nivel_audio = nivel
+        if self.on_stare_3d:
+            self.on_stare_3d(stare, nivel)
         self.bridge.sig_stare.emit(stare, text_afisat, sub_text, nivel)
 
     def adauga_log(self, expeditor: str, mesaj: str, tag: str = "sys"):

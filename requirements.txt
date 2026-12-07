@@ -1,0 +1,21 @@
+# Dependințe Python pentru heribot (aplicația din Python/).
+# Instalare:  pip install -r requirements.txt
+#
+# Notă: tkinter este în stdlib, dar pe Linux trebuie și pachetul de sistem
+#   sudo apt install python3-tk portaudio19-dev
+# PyAudio (microfonul) are nevoie de portaudio19-dev înainte de instalare.
+# pyttsx3 are nevoie de espeak pe Linux (fallback vocal offline).
+# Digital twin-ul 3D nu e pachet pip: trebuie doar binarul `blender` în PATH.
+
+SpeechRecognition>=3.10   # recunoaștere vocală (inclusiv recognize_google, online)
+PyAudio>=0.2.11            # acces la microfon pentru SpeechRecognition
+edge-tts>=6.1              # sinteză vocală română (online, cache în cache_audio/)
+pygame>=2.5                # redare audio
+pyttsx3>=2.90              # fallback vocal offline (opțional, vezi audio_engine.py)
+google-genai>=1.0          # client Gemini API (mod Live)
+
+# Doar pentru vizualizarea 3D nativă a twin-ului (Python/vizualizare_3d.py, mod PySide6):
+PySide6>=6.6               # QOpenGLWidget — randare OpenGL nativă în fereastră (30-60 fps)
+PyOpenGL>=3.1              # desenare mesh-uri cu shader-e simple
+trimesh>=4.0               # încărcare modele .glb (din models/)
+numpy>=1.26                # matrici de transformare

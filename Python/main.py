@@ -23,6 +23,7 @@ from obiective import ManagerTraseu
 from ai_client import AssistantAI
 from audio_engine import MotorVocal, TOATE_REPLICILE_CONECTOR
 from gui import HeribotGUI
+from digital_twin import DigitalTwin3D
 
 
 def calculeaza_rms(raw_bytes: bytes) -> float:
@@ -60,6 +61,15 @@ class HeribotController:
         )
 
         self.gui.actualizeaza_obiectiv(
+            self.traseu.obtine_curent(),
+            self.traseu.index_curent,
+            self.traseu.total,
+        )
+
+        # Digital twin 3D live: proces separat (PySide6/OpenGL implicit), primește starea robotului
+        self.twin_3d = DigitalTwin3D(on_log=self.gui.adauga_log)
+        self.gui.on_stare_3d = self.twin_3d.seteaza_stare
+        self.twin_3d.actualizeaza_obiectiv(
             self.traseu.obtine_curent(),
             self.traseu.index_curent,
             self.traseu.total,
@@ -357,6 +367,9 @@ class HeribotController:
             self.gui.actualizeaza_obiectiv(
                 urmatorul, self.traseu.index_curent, self.traseu.total
             )
+            self.twin_3d.actualizeaza_obiectiv(
+                urmatorul, self.traseu.index_curent, self.traseu.total
+            )
             self.gui.adauga_log(
                 "Sistem",
                 f"Trecere la obiectivul {urmatorul['id']} ({urmatorul['parte']}): {urmatorul['nume']}",
@@ -384,6 +397,7 @@ class HeribotController:
 
         # Aici va fi apelul către Arduino: ex. self.arduino.mergi_la(obiectiv_id)
         self.gui.actualizeaza_obiectiv(tinta, self.traseu.index_curent, self.traseu.total)
+        self.twin_3d.actualizeaza_obiectiv(tinta, self.traseu.index_curent, self.traseu.total)
         self.gui.adauga_log(
             "Sistem",
             f"Deplasare la obiectivul {tinta['id']} ({tinta['parte']}): {tinta['nume']}",
@@ -548,4 +562,6 @@ if __name__ == "__main__":
     app = QApplication(sys.argv)
     controller = HeribotController()
     controller.gui.show()
-    sys.exit(app.exec())
+    cod = app.exec()
+    controller.twin_3d.inchide()
+    sys.exit(cod)
