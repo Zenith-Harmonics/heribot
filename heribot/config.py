@@ -33,7 +33,9 @@ def _incarca_dotenv(cale: str) -> int:
 DOTENV_VARIATILE = _incarca_dotenv(os.path.join(CALE_RADACINA_PROIECT, ".env"))
 DOTENV_INCARCAT = DOTENV_VARIATILE > 0
 
-MOD_TEST_INITIAL = True
+# Mod AI implicit: LIVE (Mistral/Gemini) dacă există chei API în mediu; fără chei,
+# AssistantAI.configureaza() cade automat pe Mod Test. Forțezi test cu HERIBOT_MOD_TEST=1.
+MOD_TEST_INITIAL = os.environ.get("HERIBOT_MOD_TEST", "0").strip().lower() in ("1", "true", "da", "yes")
 
 # Provider 1 (Principal): Mistral AI — cheia vine DOAR din mediu/.env, niciodată hardcodată
 MISTRAL_API_KEY = os.environ.get("MISTRAL_API_KEY", "")
