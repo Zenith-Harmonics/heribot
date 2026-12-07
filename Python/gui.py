@@ -15,7 +15,10 @@ from PySide6.QtWidgets import (
     QProgressBar,
     QComboBox,
     QSizePolicy,
+    QTabWidget,
 )
+
+from vizualizare_3d import Twin3DWidget
 
 
 class _UIBridge(QObject):
@@ -277,6 +280,11 @@ class HeribotGUI(QWidget):
         self.bridge.sig_obiectiv.connect(self._slot_actualizeaza_obiectiv)
         self.bridge.sig_inchide.connect(self.close)
 
+        # Widget-ul digital twin 3D (OpenGL nativ), încorporat ca tab în interfață
+        self.twin_widget = Twin3DWidget()
+        if self.on_stare_3d is None:
+            self.on_stare_3d = self.twin_widget.seteaza_stare
+
         self._construieste_interfata()
         self._configureaza_scurtaturi()
 
@@ -288,7 +296,10 @@ class HeribotGUI(QWidget):
         self.timer_animatie.start(45)
 
     def _construieste_interfata(self):
-        root_layout = QVBoxLayout(self)
+        # === FILE CU TAB-URI: panoul ghidului + digital twin 3D live ===
+        self.tabs = QTabWidget()
+        pagina_principala = QWidget()
+        root_layout = QVBoxLayout(pagina_principala)
         root_layout.setContentsMargins(0, 0, 0, 0)
         root_layout.setSpacing(0)
 
@@ -496,8 +507,44 @@ class HeribotGUI(QWidget):
         body_layout.addLayout(right_col)
         root_layout.addWidget(body_widget)
 
+        self.tabs.addTab(pagina_principala, "🎛️ Panou ghid")
+        self.tabs.addTab(self._construieste_tab_3d(), "🗺️ Muzeu 3D (live)")
+        layout_extern = QVBoxLayout(self)
+        layout_extern.setContentsMargins(0, 0, 0, 0)
+        layout_extern.addWidget(self.tabs)
+
         self._actualizeaza_stil_butoane_mod()
         self._actualizeaza_stil_butoane_mic()
+
+    def _construieste_tab_3d(self) -> QWidget:
+        """Tab-ul cu digital twin-ul 3D: widget OpenGL live + buton de comutare cameră."""
+        pagina = QWidget()
+        layout = QVBoxLayout(pagina)
+        layout.setContentsMargins(8, 8, 8, 8)
+
+        bara = QHBoxLayout()
+        lbl = QLabel("DIGITAL TWIN 3D — poziția robotului în muzeu, live")
+        lbl.setObjectName("SubtitleLabel")
+        bara.addWidget(lbl)
+        bara.addStretch()
+
+        self.btn_camera_3d = QPushButton("🎥 Cameră: Urmărire robot")
+        self.btn_camera_3d.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_camera_3d.clicked.connect(self._click_camera_3d)
+        bara.addWidget(self.btn_camera_3d)
+        layout.addLayout(bara)
+
+        layout.addWidget(self.twin_widget, stretch=1)
+        return pagina
+
+    def _click_camera_3d(self):
+        """Comută camera twin-ului între urmărire robot și vedere de ansamblu."""
+        actual = "ansamblu" if self.btn_camera_3d.text().endswith("Ansamblu") else "urmarire"
+        nou = "urmarire" if actual == "ansamblu" else "ansamblu"
+        self.twin_widget.seteaza_camera(nou)
+        self.btn_camera_3d.setText(
+            "🎥 Cameră: Urmărire robot" if nou == "urmarire" else "🎥 Cameră: Ansamblu"
+        )
 
     def _configureaza_scurtaturi(self):
         sc_stop = QShortcut(QKeySequence(Qt.Key.Key_Space), self)

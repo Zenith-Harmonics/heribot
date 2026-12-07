@@ -23,7 +23,6 @@ from obiective import ManagerTraseu
 from ai_client import AssistantAI
 from audio_engine import MotorVocal, TOATE_REPLICILE_CONECTOR
 from gui import HeribotGUI
-from digital_twin import DigitalTwin3D
 
 
 def calculeaza_rms(raw_bytes: bytes) -> float:
@@ -66,8 +65,8 @@ class HeribotController:
             self.traseu.total,
         )
 
-        # Digital twin 3D live: proces separat (PySide6/OpenGL implicit), primește starea robotului
-        self.twin_3d = DigitalTwin3D(on_log=self.gui.adauga_log)
+        # Digital twin 3D live: widget OpenGL încorporat în tab-ul „Muzeu 3D” din GUI
+        self.twin_3d = self.gui.twin_widget
         self.gui.on_stare_3d = self.twin_3d.seteaza_stare
         self.twin_3d.actualizeaza_obiectiv(
             self.traseu.obtine_curent(),

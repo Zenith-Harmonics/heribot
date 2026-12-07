@@ -1,24 +1,28 @@
 """
-vizualizare_3d.py — Vizualizare 3D NATIVĂ a digital twin-ului, în PySide6 (QOpenGLWidget).
+vizualizare_3d.py — Widget OpenGL nativ (PySide6) pentru digital twin-ul muzeului.
 
-Încarcă modelele din `models/` cu trimesh, le desenează cu PyOpenGL într-un widget
-OpenGL real (60 fps pe orice GPU; peste 30 fps și pe randare software) și primește
-starea live a robotului prin socket TCP, același protocol JSON ca `blender/twin_live.py`:
+Încarcă modelele din `models/` cu trimesh și le desenează cu PyOpenGL într-un
+QOpenGLWidget (60 fps pe GPU, 30+ și pe randare software). Widget-ul poate fi:
 
-    {"tip": "stare",   "stare": "VORBESTE", "nivel": 0.7}
-    {"tip": "obiectiv", "id": 3}
-    {"tip": "camera",  "mod": "urmarire" | "ansamblu"}
+  - încorporat direct în GUI-ul aplicației (folosit așa în gui.py, tab-ul „Muzeu 3D”);
+  - rulat standalone într-o fereastră proprie, caz în care primește starea live
+    prin socket TCP, același protocol JSON ca `blender/twin_live.py`:
 
-Robotul se deplasează lin la ancora obiectivului curent, baliza își schimbă culoarea
-după stare și pulsează cu nivelul audio.
+        {"tip": "stare",   "stare": "VORBESTE", "nivel": 0.7}
+        {"tip": "obiectiv", "id": 3}
+        {"tip": "camera",  "mod": "urmarire" | "ansamblu"}
 
-Rulare ca proces separat (pornit automat de DigitalTwin3D cu mod="qt"):
     python Python/vizualizare_3d.py --port 9878
-Self-test fără client (randează, salvează un frame și măsoară fps):
-    python Python/vizualizare_3d.py --self-test /tmp/frame.png
+    python Python/vizualizare_3d.py --self-test /tmp/frame.png   # măsoară fps și salvează un frame
 
-Notă coordonate: trimesh folosește convenția Z-up→Y-up (glTF Y-up): în acest fișier
-Y este în sus, iar coridorul muzeului se întinde spre -Z.
+API thread-safe al widget-ului (apelabil și din worker threads):
+    seteaza_stare(stare, nivel_audio=0.0)
+    actualizeaza_obiectiv(obiectiv, index, total)
+    seteaza_camera(mod)
+    inchide()
+
+Notă coordonate: trimesh folosește convenția glTF Y-up → în acest fișier Y este
+în sus, iar coridorul muzeului se întinde spre -Z.
 """
 
 import json
@@ -55,7 +59,7 @@ CULORI_STARE = {
 
 # Ancorele obiectivelor (poziții pe podea, în fața exponatelor), măsurate din
 # muzeu_bucovina.glb; id-ul corespunde cu OBIECTIVE_MUZEU din obiective.py.
-# Coordonate trimesh: (x, y=0, z) cu z = -y_blender.
+# Coordonate trimesh: (x, y=0, z) cu z = -y_blender; (poziție, rotație pe Y în grade)
 ANCORE = {
     1: ((-0.55, 0.0, -2.50), 90.0),    # L1 — Stânga
     2: ((0.55, 0.0, -2.72), -90.0),    # R1 — Dreapta
@@ -197,8 +201,7 @@ class MeshGL:
     def __init__(self, mesh: trimesh.Trimesh, culoare: tuple):
         self.culoare = culoare
         self.n_faces = len(mesh.faces)
-        inter = np.hstack([mesh.vertices, mesh.vertex_normals]).astype(np.float32)
-        self._inter = inter
+        self._inter = np.hstack([mesh.vertices, mesh.vertex_normals]).astype(np.float32)
         self._faces = mesh.faces.astype(np.uint32)
         self._vao = None
 
@@ -231,19 +234,22 @@ class MeshGL:
 # --- Widget OpenGL ----------------------------------------------------------------
 
 
-class Vizualizare3D(QOpenGLWidget):
-    """Widget OpenGL care randează muzeul + robotul și reacționează la starea live."""
+class Twin3DWidget(QOpenGLWidget):
+    """
+    Widget OpenGL care randează muzeul + robotul și reacționează la starea live.
+    Poate fi încorporat într-o altă fereastră (gui.py) sau rulat standalone (main()).
+    """
 
-    def __init__(self, stare: dict, tinta: dict, parent=None):
+    def __init__(self, parent=None):
         super().__init__(parent)
         self.setMinimumSize(640, 360)
-        self.stare = stare          # dict partajat (cu lock) cu thread-ul socket
-        self.tinta = tinta          # {"poz": np.array, "rot": float}
-        self.program = None
-        self.meshuri_muzeu: list[MeshGL] = []
-        self.meshuri_robot: list[MeshGL] = []
-        self.marcaje: list[MeshGL] = []
-        self.baliza: MeshGL | None = None
+        self._lock = threading.Lock()
+        self._stare = "INIT"
+        self._nivel = 0.0
+        self._camera = "urmarire"
+        self._id_obiectiv = 1
+        self._tinta_poz = np.array(ANCORE[1][0], dtype=np.float32)
+        self._tinta_rot = ANCORE[1][1]
 
         # Poziția robotului (pornire la intrare, orientat înspre coridor = -Z)
         self.robot_poz = np.array([0.0, 0.0, -1.0], dtype=np.float32)
@@ -251,14 +257,41 @@ class Vizualizare3D(QOpenGLWidget):
 
         self._incarca_modele()
         self._frame_count = 0
-        self._fps_t0 = None
-        timer = QTimer(self)
-        timer.timeout.connect(self.update)
-        timer.start(16)  # ~60 fps
+        self._timer = QTimer(self)
+        self._timer.timeout.connect(self.update)
+        self._timer.start(16)  # ~60 fps
+
+    # --- API public thread-safe ---------------------------------------------------
+
+    def seteaza_stare(self, stare: str, nivel_audio: float = 0.0):
+        """Starea curentă a robotului (INIT, ASCULTA, VORBESTE, ...) + nivel audio 0..1."""
+        with self._lock:
+            self._stare = stare
+            self._nivel = max(0.0, min(1.0, float(nivel_audio)))
+
+    def actualizeaza_obiectiv(self, obiectiv: dict, index: int, total: int):
+        """Robotul se deplasează lin la ancora obiectivului curent."""
+        id_ob = obiectiv.get("id", 1)
+        if id_ob in ANCORE:
+            with self._lock:
+                self._id_obiectiv = id_ob
+                self._tinta_poz = np.array(ANCORE[id_ob][0], dtype=np.float32)
+                self._tinta_rot = ANCORE[id_ob][1]
+
+    def seteaza_camera(self, mod: str):
+        """Comută camera: "urmarire" (robot) sau "ansamblu"."""
+        with self._lock:
+            self._camera = "ansamblu" if mod == "ansamblu" else "urmarire"
+
+    def inchide(self):
+        """Oprește bucla de randare (la închiderea aplicației)."""
+        self._timer.stop()
+
+    # --- Intern -------------------------------------------------------------------
 
     def _incarca_modele(self):
-        self.meshuri_muzeu = [(m, c) for m, c in incarca_meshuri_din_glb(CALE_MUZEU)]
-        self.meshuri_robot = [(m, c) for m, c in incarca_meshuri_din_glb(CALE_ROBOT)]
+        self.meshuri_muzeu = incarca_meshuri_din_glb(CALE_MUZEU)
+        self.meshuri_robot = incarca_meshuri_din_glb(CALE_ROBOT)
 
         # Centrul robotului în spațiul local (ca să-l așezăm cu centrul pe poziția curentă)
         toate = trimesh.util.concatenate([m for m, _ in self.meshuri_robot])
@@ -296,12 +329,12 @@ class Vizualizare3D(QOpenGLWidget):
         return translatie(*self.robot_poz) @ rot_y(self.robot_rot) @ translatie(*self.robot_offset)
 
     def paintGL(self):
-        with self.stare["lock"]:
-            stare = self.stare["stare"]
-            nivel = self.stare["nivel"]
-            camera_mod = self.stare["camera"]
-            tinta_poz = np.array(self.tinta["poz"], dtype=np.float32)
-            tinta_rot = self.tinta["rot"]
+        with self._lock:
+            stare = self._stare
+            nivel = self._nivel
+            camera_mod = self._camera
+            tinta_poz = self._tinta_poz.copy()
+            tinta_rot = self._tinta_rot
 
         # Glide lin spre țintă
         self.robot_poz += (tinta_poz - self.robot_poz) * 0.12
@@ -351,10 +384,10 @@ class Vizualizare3D(QOpenGLWidget):
         self._frame_count += 1
 
 
-# --- Server socket (același protocol ca blender/twin_live.py) ----------------------
+# --- Server socket standalone (același protocol ca blender/twin_live.py) -----------
 
 
-def porneste_server_socket(port: int, stare: dict, tinta: dict, oprit: threading.Event):
+def porneste_server_socket(port: int, widget: Twin3DWidget, oprit: threading.Event):
     server = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
     server.bind(("127.0.0.1", port))
@@ -388,23 +421,17 @@ def porneste_server_socket(port: int, stare: dict, tinta: dict, oprit: threading
                 msg = json.loads(linie.decode("utf-8"))
             except (ValueError, UnicodeDecodeError):
                 continue
-            with stare["lock"]:
-                if msg.get("tip") == "stare":
-                    stare["stare"] = str(msg.get("stare", "INIT"))
-                    stare["nivel"] = max(0.0, min(1.0, float(msg.get("nivel", 0.0))))
-                elif msg.get("tip") == "obiectiv":
-                    id_ob = int(msg.get("id", 1))
-                    if id_ob in ANCORE:
-                        stare["id_obiectiv"] = id_ob
-                        tinta["poz"] = ANCORE[id_ob][0]
-                        tinta["rot"] = ANCORE[id_ob][1]
-                elif msg.get("tip") == "camera":
-                    stare["camera"] = "ansamblu" if msg.get("mod") == "ansamblu" else "urmarire"
+            if msg.get("tip") == "stare":
+                widget.seteaza_stare(str(msg.get("stare", "INIT")), float(msg.get("nivel", 0.0)))
+            elif msg.get("tip") == "obiectiv":
+                widget.actualizeaza_obiectiv({"id": int(msg.get("id", 1))}, 0, 6)
+            elif msg.get("tip") == "camera":
+                widget.seteaza_camera(str(msg.get("mod", "urmarire")))
     conn.close()
     server.close()
 
 
-# --- Main --------------------------------------------------------------------------
+# --- Main standalone ----------------------------------------------------------------
 
 
 def parseaza_argumente() -> dict:
@@ -420,14 +447,7 @@ def parseaza_argumente() -> dict:
 
 def main():
     argumente = parseaza_argumente()
-
-    stare = {"stare": "INIT", "nivel": 0.0, "id_obiectiv": 1, "camera": "urmarire", "lock": threading.Lock()}
-    tinta = {"poz": ANCORE[1][0], "rot": ANCORE[1][1]}
     oprit = threading.Event()
-
-    threading.Thread(
-        target=porneste_server_socket, args=(argumente["port"], stare, tinta, oprit), daemon=True
-    ).start()
 
     format = QSurfaceFormat()
     format.setVersion(3, 3)
@@ -435,7 +455,11 @@ def main():
     QSurfaceFormat.setDefaultFormat(format)
 
     app = QApplication(sys.argv)
-    widget = Vizualizare3D(stare, tinta)
+    widget = Twin3DWidget()
+    threading.Thread(
+        target=porneste_server_socket, args=(argumente["port"], widget, oprit), daemon=True
+    ).start()
+
     fereastra = QMainWindow()
     fereastra.setWindowTitle("heribot — Digital Twin 3D (live)")
     fereastra.setCentralWidget(widget)
@@ -449,17 +473,22 @@ def main():
             t0 = _time.time()
             while _time.time() - t0 < 2.0:
                 app.processEvents()
-                _time.sleep(0.016)
-            img = widget.grabFramebuffer()  # QOpenGLWidget: conținutul GL real
-            img.save(argumente["self_test"])
-            fps = widget._frame_count / 2.0
-            print(f"SELF-TEST: frame salvat în {argumente['self_test']} | fps măsurați: {fps:.1f}", flush=True)
+                _time.sleep(0.01)
+            widget.makeCurrent()
+            w_, h_ = widget.width(), widget.height()
+            buf = GL.glReadPixels(0, 0, w_, h_, GL.GL_RGBA, GL.GL_UNSIGNED_BYTE)
+            from PIL import Image
+
+            arr = np.frombuffer(buf, dtype=np.uint8).reshape(h_, w_, 4)[::-1]
+            Image.fromarray(arr, "RGBA").save(argumente["self_test"])
+            print(f"SELF-TEST: frame salvat în {argumente['self_test']} | fps: {widget._frame_count / 2.0:.1f}", flush=True)
             app.quit()
 
         QTimer.singleShot(500, self_test)
 
     app.exec()
     oprit.set()
+    widget.inchide()
 
 
 if __name__ == "__main__":
