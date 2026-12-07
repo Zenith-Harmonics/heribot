@@ -84,6 +84,8 @@ class HeribotController:
             self.robot.reset_odometrie()
             self.robot.porneste_telemetrie()
 
+        threading.Thread(target=self._worker_principal, daemon=True).start()
+
     def _on_robot_telemetrie(self, distanta_m: float, stare_robot: str):
         """
         Sincronizare digital twin ↔ robot fizic: poziția virtuală vine din odometria
@@ -96,8 +98,6 @@ class HeribotController:
             )
         elif stare_robot == "IDLE" and self.gui.stare_curenta == "DEPLASARE":
             self.gui.seteaza_stare("ASCULTA", "🎤 TE ASCULT", "Vorbește clar sau scrie în chat")
-
-        threading.Thread(target=self._worker_principal, daemon=True).start()
 
     def _comuta_mod_ai(self) -> bool:
         if not self.ai.are_chei_api and self.ai.mod_test:
@@ -521,8 +521,26 @@ class HeribotController:
         recognizer.non_speaking_duration = 0.35
         recognizer.dynamic_energy_threshold = False
 
-        with sr.Microphone() as source:
-            if self.mic_activ_event.is_set():
+        # Microfonul poate lipsi (fără PyAudio / fără dispozitiv): atunci rulăm doar
+        # cu chat + butoane (source=None), ca să nu moară worker-ul înainte de poarta START.
+        class _MicrofonLipsa:
+            def __enter__(self):
+                return None
+
+            def __exit__(self, *exc):
+                return False
+
+        try:
+            context_microfon = sr.Microphone()
+        except Exception as e:
+            context_microfon = _MicrofonLipsa()
+            self.mic_activ_event.clear()
+            self.gui.adauga_log(
+                "Sistem", f"Microfon indisponibil ({e}) — mod doar chat și butoane.", "sys"
+            )
+
+        with context_microfon as source:
+            if source is not None and self.mic_activ_event.is_set():
                 self.gui.seteaza_stare(
                     "CALIBRARE", "🎙️ CALIBRARE ZGOMOT (1.5s)...", "Păstrați liniștea un moment"
                 )
@@ -538,6 +556,9 @@ class HeribotController:
                 "ASTEAPTA_START",
                 "▶️ ASTEAPT STARTUL TURULUI",
                 "Spune «start» sau apasă ▶️ START / scrie «start» în chat",
+            )
+            self.gui.adauga_log(
+                "Sistem", "Aștept startul turului — voce («start»), buton ▶️ START sau «start» în chat.", "sys"
             )
             if not self._asteapta_start(recognizer, source):
                 return
