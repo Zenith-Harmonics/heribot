@@ -44,7 +44,7 @@ from PySide6.QtGui import QSurfaceFormat
 from PySide6.QtOpenGLWidgets import QOpenGLWidget
 from PySide6.QtWidgets import QApplication, QMainWindow
 
-from .config import CALE_RADACINA_PROIECT
+from config import CALE_RADACINA_PROIECT
 
 CALE_MUZEU = os.path.join(CALE_RADACINA_PROIECT, "models", "muzeu_bucovina.glb")
 CALE_ROBOT = os.path.join(CALE_RADACINA_PROIECT, "models", "robot_mecanum.glb")

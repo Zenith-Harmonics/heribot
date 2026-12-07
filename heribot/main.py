@@ -10,7 +10,7 @@ import speech_recognition as sr
 import sys
 from PySide6.QtWidgets import QApplication
 
-from .config import (
+from config import (
     MOD_TEST_INITIAL,
     MISTRAL_API_KEY,
     GEMINI_API_KEY,
@@ -21,11 +21,13 @@ from .config import (
     ROBOT_FIZIC_ACTIV,
     ESP32_URL,
 )
-from .obiective import ManagerTraseu
-from .ai_client import AssistantAI
-from .audio_engine import MotorVocal, TOATE_REPLICILE_CONECTOR
-from .gui import HeribotGUI
-from .robot_hardware import RobotFizic
+
+from obiective import ManagerTraseu
+from ai_client import AssistantAI
+from audio_engine import MotorVocal, TOATE_REPLICILE_CONECTOR
+from gui import HeribotGUI
+from robot_hardware import RobotFizic
+
 
 
 def calculeaza_rms(raw_bytes: bytes) -> float:
@@ -264,15 +266,14 @@ class HeribotController:
                 time.sleep(0.03)
 
     def _verifica_barge_in_rapid(
-        self, recognizer: sr.Recognizer, source: sr.Microphone
+            self, recognizer: sr.Recognizer, source: sr.Microphone
     ) -> bool:
-        """
-        Monitorizează energia audio în timp ce robotul vorbește.
-        Dacă cineva vorbește tare peste robot (~0.25s continuu), îl oprește instantaneu.
-        """
-        prag_barge_in = recognizer.energy_threshold * 1.45
+        prag_barge_in = recognizer.energy_threshold * 1.25
         secunde_per_chunk = source.CHUNK / float(source.SAMPLE_RATE)
-        timp_peste_prag = 0.0
+        frames: list[bytes] = []
+        capteaza = False
+        timp_capteaza = 0.0
+        timp_liniste = 0.0
 
         while self.motor_vocal.este_activ():
             if self.oprire_voce_event.is_set() or self.inchide_app_event.is_set():
@@ -286,19 +287,61 @@ class HeribotController:
             try:
                 buffer = source.stream.read(source.CHUNK)
                 energia = calculeaza_rms(buffer)
-                if energia > prag_barge_in:
-                    timp_peste_prag += secunde_per_chunk
-                    if timp_peste_prag >= 0.25:
-                        self.motor_vocal.opreste()
-                        self.oprire_voce_event.set()
-                        self.robot.stop()  # și robotul fizic se oprește la barge-in
-                        self.gui.seteaza_stare(
-                            "INTRERUPT", "✋ ÎNTRERUPT DE VIZITATOR", "Te ascult..."
+
+                if not capteaza:
+                    frames.append(buffer)
+                    max_preroll = max(1, int(0.30 / secunde_per_chunk))
+                    if len(frames) > max_preroll:
+                        frames.pop(0)
+
+                    if energia > prag_barge_in:
+                        capteaza = True
+                        timp_capteaza = 0.0
+                        timp_liniste = 0.0
+                        self.gui.adauga_detectie_mic(
+                            f"🔊 Sunet peste prag ({int(energia)} > {int(prag_barge_in)})..."
                         )
-                        self.gui.adauga_log("Sistem", "Ghid întrerupt de vizitator.", "sys")
-                        return True
                 else:
-                    timp_peste_prag = max(0.0, timp_peste_prag - secunde_per_chunk * 0.5)
+                    frames.append(buffer)
+                    timp_capteaza += secunde_per_chunk
+                    if energia <= prag_barge_in:
+                        timp_liniste += secunde_per_chunk
+                    else:
+                        timp_liniste = 0.0
+
+                    # Trimitem la Google STT fie când ai terminat cuvântul (0.35s pauză), fie la max 1.3s
+                    if (timp_capteaza >= 0.45 and timp_liniste >= 0.35) or timp_capteaza >= 1.3:
+                        raw_data = b"".join(frames)
+                        frames.clear()
+                        capteaza = False
+                        timp_capteaza = 0.0
+                        timp_liniste = 0.0
+
+                        audio_scurt = sr.AudioData(
+                            raw_data, source.SAMPLE_RATE, source.SAMPLE_WIDTH
+                        )
+                        try:
+                            comanda = recognizer.recognize_google(
+                                audio_scurt, language="ro-RO"
+                            ).lower()
+                            self.gui.adauga_detectie_mic(f"🗣️ Barge-in auzit: «{comanda}»")
+
+                            if any(cuv in comanda for cuv in CUVINTE_INTRERUPERE):
+                                self.motor_vocal.opreste()
+                                self.oprire_voce_event.set()
+                                self.robot.stop()
+                                self.gui.seteaza_stare(
+                                    "INTRERUPT", "✋ ÎNTRERUPT DE VIZITATOR", "Te ascult..."
+                                )
+                                self.gui.adauga_log(
+                                    "Sistem", f"Ghid întrerupt vocal («{comanda}»).", "sys"
+                                )
+                                return True
+                        except sr.UnknownValueError:
+                            self.gui.adauga_detectie_mic("❓ Sunet neinteligibil (peste voce)")
+                        except sr.RequestError as e:
+                            self.gui.adauga_detectie_mic(f"⚠️ Eroare STT: {e}")
+
             except Exception:
                 time.sleep(0.03)
 
@@ -572,25 +615,47 @@ class HeribotController:
                 tip_cmd, _payload = self.comenzi_ui.get_nowait()
                 if tip_cmd == "START":
                     if not self._poate_porni_turul():
-                        continue  # robot real deconectat — rămânem în așteptare
+                        continue
                     self.gui.adauga_log("Sistem", "Tur pornit din interfață.", "sys")
                     return True
+
             if self.mic_activ_event.is_set() and source is not None:
+                audio = self._asculta_fraza_cu_indicator_clar(recognizer, source)
+                if audio is None:
+                    continue
+
                 try:
-                    audio = recognizer.listen(source, timeout=1.0, phrase_time_limit=3.0)
+                    self.gui.seteaza_stare(
+                        "PROCESEAZA", "⏳ VERIFIC COMANDA...", "Procesez vorbirea"
+                    )
                     text = recognizer.recognize_google(audio, language="ro-RO").lower()
+                    self.gui.adauga_detectie_mic(f"🎤 Auzit (start): «{text}»")
+
                     if any(cuv in text for cuv in COMENZI_START):
                         self.gui.adauga_log("Vizitator", text, "user")
                         if not self._poate_porni_turul():
-                            continue  # robot real deconectat — rămânem în așteptare
+                            self.gui.seteaza_stare(
+                                "ASTEAPTA_START",
+                                "▶️ ASTEAPT STARTUL TURULUI",
+                                "Spune «start» sau apasă ▶️ START / scrie «start» în chat",
+                            )
+                            continue
                         self.gui.adauga_log("Sistem", "Tur pornit vocal.", "sys")
                         return True
-                except (sr.WaitTimeoutError, sr.UnknownValueError):
-                    pass
-                except sr.RequestError:
+                except sr.UnknownValueError:
+                    self.gui.adauga_detectie_mic("❓ Sunet neinteligibil (start)")
+                except sr.RequestError as e:
+                    self.gui.adauga_detectie_mic(f"⚠️ Eroare STT: {e}")
                     time.sleep(0.5)
+
+                # Revenim vizual în starea de așteptare a startului
+                self.gui.seteaza_stare(
+                    "ASTEAPTA_START",
+                    "▶️ ASTEAPT STARTUL TURULUI",
+                    "Spune «start» sau apasă ▶️ START / scrie «start» în chat",
+                )
             else:
-                time.sleep(0.1)
+                time.sleep(0.08)
         return False
 
     def _worker_principal(self):
@@ -632,6 +697,9 @@ class HeribotController:
                 )
                 recognizer.adjust_for_ambient_noise(source, duration=1.5)
                 recognizer.energy_threshold += 160
+                self.gui.adauga_detectie_mic(
+                    f"✅ Calibrat (prag: {int(recognizer.energy_threshold)})"
+                )
 
             # Poartă de start: turul pornește doar la comandă — voce («start») sau
             # text (butonul ▶️ START / «start» în chat)
@@ -719,6 +787,7 @@ class HeribotController:
                         "PROCESEAZA", "⏳ PROCESEZ VOCEA...", "Transform vorbirea în text"
                     )
                     text_utilizator = recognizer.recognize_google(audio, language="ro-RO")
+                    self.gui.adauga_detectie_mic(f"🎤 Auzit: «{text_utilizator}»")
                     a_fost_intrerupt = self._raspunde_la_intrebare(
                         text_utilizator, recognizer, source
                     )

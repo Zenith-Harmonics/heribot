@@ -25,7 +25,7 @@ import time
 
 import httpx
 
-from .config import (
+from config import (
     ESP32_URL,
     ROBOT_FIZIC_ACTIV,
     VITEZA_ROBOT,
