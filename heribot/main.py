@@ -167,12 +167,15 @@ class HeribotController:
         self._start_blocat_anuntat = False
         return True
 
-    def _on_robot_telemetrie(self, distanta_m: float, stare_robot: str, event: str = ""):
+    def _on_robot_telemetrie(self, distanta_m: float, stare_robot: str, event: str = "", heading_deg=None):
         """
-        Sincronizare digital twin ↔ robot fizic: poziția virtuală vine din odometria
-        reală (encodere), raportată de ESP32 prin /events (SSE) + /status — sursa de adevăr.
+        Sincronizare digital twin ↔ robot fizic: poziția (odometrie) și orientarea
+        (heading din diferențialul de encodere) vin din telemetria ESP32 prin
+        /events (SSE) + /status — sursa de adevăr; simularea respectă fizicul.
         """
         self.gui.twin_widget.seteaza_distanta(distanta_m)
+        if heading_deg is not None:
+            self.gui.twin_widget.seteaza_heading(heading_deg)
         if stare_robot == "MOVING_DIST":
             self.gui.seteaza_stare(
                 "DEPLASARE", "🚶 ROBOTUL SE DEPLASEAZĂ...", f"distanță parcursă: {distanta_m:.2f} m"

@@ -67,9 +67,9 @@ class RobotFizic:
 
     def __init__(self, on_log=None, activ: bool | None = None, on_pozitie=None):
         """
-        on_pozitie: callback opțional `on_pozitie(distanta_m, stare, event)` apelat la fiecare
-        telemetrie — sursa de adevăr pentru poziția robotului (folosită și pentru
-        sincronizarea digital twin-ului).
+        on_pozitie: callback opțional `on_pozitie(distanta_unitati, stare, event, heading_deg)`
+        apelat la fiecare telemetrie — sursa de adevăr pentru poziția/heading-ul robotului
+        (folosite și pentru sincronizarea digital twin-ului).
         """
         self.on_log = on_log
         self.on_pozitie = on_pozitie
@@ -296,6 +296,7 @@ class RobotFizic:
                     self._distanta_telemetrie,
                     stare.get("state", ""),
                     stare.get("event", ""),
+                    stare.get("heading_deg"),
                 )
             except Exception as e:
                 self._log(f"Eroare callback poziție: {e}")

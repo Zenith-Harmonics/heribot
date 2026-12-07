@@ -406,11 +406,12 @@ class Twin3DWidget(QOpenGLWidget):
             return
         with self._lock:
             self._id_obiectiv = id_ob
-            # când robotul fizic e sincronizat prin odometrie, poziția vine de la el;
-            # păstrăm doar orientarea spre exponat
+            # când robotul fizic e sincronizat prin telemetrie, poziția ȘI orientarea
+            # vin de la el (seteaza_distanta/seteaza_heading); ancora dă doar poziția
+            # în simulare pură (fără hardware)
             if not self._odometrie_activ:
                 self._tinta_poz = np.array(ancora[0], dtype=np.float32)
-            self._tinta_rot = ancora[1]
+                self._tinta_rot = ancora[1]
         # camera revine în spatele robotului (în coordonate lume, nu relative la robot)
         self._yaw_t = math.radians(ancora[1])
         self._pitch_t = 0.45
@@ -436,6 +437,15 @@ class Twin3DWidget(QOpenGLWidget):
             # doar ținta — robotul glidează progresiv spre ea în paintGL
             d = max(0.0, min(14.0, float(distanta_m)))
             self._tinta_poz = np.array([0.0, 0.0, -d], dtype=np.float32)
+
+    def seteaza_heading(self, grade: float):
+        """
+        Sincronizare rotație cu robotul fizic: heading măsurat din encodere (diferențial
+        stânga/dreapta). + = viraj stânga. Rotația e progresivă (la _viteza_rot),
+        ca să urmeze fizicul, nu să sară înaintea lui.
+        """
+        with self._lock:
+            self._tinta_rot = float(grade)
 
     def inchide(self):
         """Oprește bucla de randare (la închiderea aplicației)."""

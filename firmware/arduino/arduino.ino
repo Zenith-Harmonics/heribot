@@ -37,6 +37,17 @@ const float METERS_PER_TICK  = WHEEL_CIRCUM_M / TICKS_PER_REV;
 // măsurați cu robotul: marcați poziția, virați 90°, citiți |encFL-start|.
 const float TURN_90_TICKS = 960.0;
 
+// Distanța dintre roțile stânga și dreapta (m) — CALIBRABILĂ cu metrul.
+// Cu ea, din encodere rezultă și HEADING-ul: unghi = (dreapta-stânga)*METERS_PER_TICK/TRACK_WIDTH.
+const float TRACK_WIDTH_M = 0.16;
+
+// Heading curent (grade, + = viraj stânga). Cu 4 encodere putem distinge translația
+// de rotație: la translație toate roțile au același semn; la rotație stânga/dreapta
+// au semne opuse, deci heading-ul vine din diferențial, nu din medie.
+float headingDeg = 0.0;
+long lastLeftTicks = 0;
+long lastRightTicks = 0;
+
 uint8_t currentSpeed = 160;
 uint8_t activeDrivePWM = 160;
 unsigned long lastCmdTime = 0;
@@ -138,27 +149,42 @@ void updateFrontSensor() {
   }
 }
 
+float leftAvgTicks()  { return (-encFL.read() - encRL.read()) / 2.0; }
+float rightAvgTicks() { return ( encFR.read() + encRR.read()) / 2.0; }
+
+// Actualizează headingDeg din diferențialul stânga/dreapta (apelată la fiecare telemetrie).
+void updateHeading() {
+  float l = leftAvgTicks();
+  float r = rightAvgTicks();
+  float dl = l - lastLeftTicks;
+  float dr = r - lastRightTicks;
+  lastLeftTicks = l;
+  lastRightTicks = r;
+  // viraj stânga: dreapta merge înainte (dr>0), stânga înapoi (dl<0) => heading crește
+  headingDeg += (dr - dl) * METERS_PER_TICK / TRACK_WIDTH_M * 180.0 / PI;
+}
+
 void resetOdometry() {
   encFL.write(0);
   encRL.write(0);
   encRR.write(0);
   encFR.write(0);
+  headingDeg = 0.0;
+  lastLeftTicks = 0;
+  lastRightTicks = 0;
 }
 
 float getAverageTicks() {
-  long fl = -encFL.read();
-  long rl = -encRL.read();
-  long fr =  encFR.read();
-  long rr =  encRR.read();
-  return (fl + rl + fr + rr) / 4.0;
+  return (leftAvgTicks() + rightAvgTicks()) / 2.0;
 }
 
 float getDistanceMeters() {
   return getAverageTicks() * METERS_PER_TICK;
 }
 
-// Streams: DATA,<distance_m>,<target_m>,<remaining_m>,<front_cm>,<speed>,<state>,<event>
+// Streams: DATA,<distance_m>,<target_m>,<remaining_m>,<front_cm>,<speed>,<state>,<event>,<heading_deg>
 void sendTelemetry(const char* eventName) {
+  updateHeading();
   float dist = getDistanceMeters();
   float rem = (robotState == "MOVING_DIST" || robotState == "OBSTACLE_WAIT") ? abs(activeTargetM - dist) : 0.0;
   float safeFront = (frontDistCm > 400.0) ? -1.0 : frontDistCm;
@@ -176,7 +202,9 @@ void sendTelemetry(const char* eventName) {
   Serial.print(",");
   Serial.print(robotState);
   Serial.print(",");
-  Serial.println(eventName);
+  Serial.print(eventName);
+  Serial.print(",");
+  Serial.println(headingDeg, 1);
 
   lastSentState = robotState;
   lastTelemetryTime = millis();
