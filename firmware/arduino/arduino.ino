@@ -33,21 +33,6 @@ const float WHEEL_CIRCUM_M   = PI * WHEEL_DIAMETER_M;
 const float TICKS_PER_REV    = 1440.0;
 const float METERS_PER_TICK  = WHEEL_CIRCUM_M / TICKS_PER_REV;
 
-// Tick-uri per viraj 90° în loc (diferențial stânga/dreapta) — CALIBRABIL:
-// măsurați cu robotul: marcați poziția, virați 90°, citiți |encFL-start|.
-const float TURN_90_TICKS = 960.0;
-
-// Distanța dintre roțile stânga și dreapta (m) — CALIBRABILĂ cu metrul.
-// Cu ea, din encodere rezultă și HEADING-ul: unghi = (dreapta-stânga)*METERS_PER_TICK/TRACK_WIDTH.
-const float TRACK_WIDTH_M = 0.16;
-
-// Heading curent (grade, + = viraj stânga). Cu 4 encodere putem distinge translația
-// de rotație: la translație toate roțile au același semn; la rotație stânga/dreapta
-// au semne opuse, deci heading-ul vine din diferențial, nu din medie.
-float headingDeg = 0.0;
-long lastLeftTicks = 0;
-long lastRightTicks = 0;
-
 uint8_t currentSpeed = 160;
 uint8_t activeDrivePWM = 160;
 unsigned long lastCmdTime = 0;
@@ -149,44 +134,29 @@ void updateFrontSensor() {
   }
 }
 
-float leftAvgTicks()  { return (-encFL.read() - encRL.read()) / 2.0; }
-float rightAvgTicks() { return ( encFR.read() + encRR.read()) / 2.0; }
-
-// Actualizează headingDeg din diferențialul stânga/dreapta (apelată la fiecare telemetrie).
-void updateHeading() {
-  float l = leftAvgTicks();
-  float r = rightAvgTicks();
-  float dl = l - lastLeftTicks;
-  float dr = r - lastRightTicks;
-  lastLeftTicks = l;
-  lastRightTicks = r;
-  // viraj stânga: dreapta merge înainte (dr>0), stânga înapoi (dl<0) => heading crește
-  headingDeg += (dr - dl) * METERS_PER_TICK / TRACK_WIDTH_M * 180.0 / PI;
-}
-
 void resetOdometry() {
   encFL.write(0);
   encRL.write(0);
   encRR.write(0);
   encFR.write(0);
-  headingDeg = 0.0;
-  lastLeftTicks = 0;
-  lastRightTicks = 0;
 }
 
 float getAverageTicks() {
-  return (leftAvgTicks() + rightAvgTicks()) / 2.0;
+  long fl = -encFL.read();
+  long rl = -encRL.read();
+  long fr =  encFR.read();
+  long rr =  encRR.read();
+  return (fl + rl + fr + rr) / 4.0;
 }
 
 float getDistanceMeters() {
   return getAverageTicks() * METERS_PER_TICK;
 }
 
-// Streams: DATA,<distance_m>,<target_m>,<remaining_m>,<front_cm>,<speed>,<state>,<event>,<heading_deg>
+// Streams: DATA,<distance_m>,<target_m>,<remaining_m>,<front_cm>,<speed>,<state>,<event>
 void sendTelemetry(const char* eventName) {
-  updateHeading();
   float dist = getDistanceMeters();
-  float rem = (robotState == "MOVING_DIST" || robotState == "OBSTACLE_WAIT") ? abs(activeTargetM - dist) : 0.0;
+  float rem = (robotState == "MOVING_DIST" || robotState == "OBSTACLE_WAIT") ? (activeTargetM - dist) : 0.0;
   float safeFront = (frontDistCm > 400.0) ? -1.0 : frontDistCm;
 
   Serial.print("DATA,");
@@ -202,9 +172,7 @@ void sendTelemetry(const char* eventName) {
   Serial.print(",");
   Serial.print(robotState);
   Serial.print(",");
-  Serial.print(eventName);
-  Serial.print(",");
-  Serial.println(headingDeg, 1);
+  Serial.println(eventName);
 
   lastSentState = robotState;
   lastTelemetryTime = millis();
@@ -243,14 +211,11 @@ void stopRobot(const char* eventName) {
   sendTelemetry(eventName);
 }
 
-void driveExactMeters(float deltaMeters, uint8_t baseSpeed) {
-  // Odometria rămâne ABSOLUTĂ pe tot coridorul (reset doar la 'C' din aplicație).
-  // M e delta RELATIV față de poziția curentă — dacă am face resetOdometry() aici,
-  // telemetria distance_m ar deveni relativă și aplicația (twin 3D) s-ar desincroniza.
-  float startDist = getDistanceMeters();
-  activeTargetM = startDist + deltaMeters;
-  uint8_t dir = (deltaMeters >= 0) ? FORWARD : BACKWARD;
-  float goal = abs(deltaMeters);
+void driveExactMeters(float targetMeters, uint8_t baseSpeed) {
+  resetOdometry();
+  activeTargetM = targetMeters;
+  uint8_t dir = (targetMeters >= 0) ? FORWARD : BACKWARD;
+  float goal = abs(targetMeters);
   setRobotState("MOVING_DIST", "MOVE_STARTED");
 
   while (true) {
@@ -276,7 +241,7 @@ void driveExactMeters(float deltaMeters, uint8_t baseSpeed) {
 
     setRobotState("MOVING_DIST", "MOVE_RESUMED");
 
-    float traveled = abs(getDistanceMeters() - startDist);
+    float traveled = abs(getDistanceMeters());
     float remaining = goal - traveled;
     if (remaining <= 0.0) break;
 
@@ -308,39 +273,6 @@ void driveExactMeters(float deltaMeters, uint8_t baseSpeed) {
   lastCmdTime = millis();
   sendTelemetry("TARGET_REACHED");
   activeTargetM = 0.0;
-}
-
-// Viraj 90° CLOSED-LOOP pe encodere (nu temporizat): până când diferențialul
-// stânga/dreapta ajunge la TURN_90_TICKS. Rezolvă problema "robotul a rămas la 45°".
-void turn90ClosedLoop(bool stanga) {
-  long startFL = encFL.read();
-  long startFR = encFR.read();
-  float tinta = TURN_90_TICKS;
-  uint8_t dirL = stanga ? BACKWARD : FORWARD;
-  uint8_t dirR = stanga ? FORWARD : BACKWARD;
-  setRobotState(stanga ? "LEFT" : "RIGHT", "TURN_STARTED");
-
-  while (true) {
-    if (Serial.available() > 0 && Serial.peek() == 'S') {
-      while (Serial.available() > 0) Serial.read();
-      stopRobot("ABORTED");
-      return;
-    }
-    long dFL = labs(encFL.read() - startFL);
-    long dFR = labs(encFR.read() - startFR);
-    float progres = (dFL + dFR) / 2.0;
-    if (progres >= tinta) break;
-    uint8_t sp = currentSpeed;
-    if (tinta - progres < 120 && sp > 90) sp = 90;  // încetinește la apropiere
-    drive(sp, dirL, sp, dirR);
-    if (millis() - lastTelemetryTime >= 200) sendTelemetry("TURNING");
-    delay(15);
-  }
-  brakeMotors();
-  delay(150);
-  robotState = "IDLE";
-  lastCmdTime = millis();
-  sendTelemetry("TURN_DONE");
 }
 
 void processLine(String line) {
@@ -379,12 +311,6 @@ void processLine(String line) {
       activeTargetM = 0.0;
       drive(currentSpeed, FORWARD, currentSpeed, BACKWARD);
       setRobotState("RIGHT", "MOVING");
-      break;
-    case 'Q':  // viraj 90° stânga, closed-loop pe encodere
-      turn90ClosedLoop(true);
-      break;
-    case 'P':  // viraj 90° dreapta, closed-loop pe encodere
-      turn90ClosedLoop(false);
       break;
     case 'S':
       stopRobot("STOPPED");

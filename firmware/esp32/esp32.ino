@@ -10,7 +10,6 @@ WebServer server(80);
 // Live telemetry state from Arduino UNO
 float currentDistanceM  = 0.0;
 float targetDistanceM   = 0.0;
-float headingDeg        = 0.0;
 float remainingDistanceM = 0.0;
 float frontObstacleCm   = -1.0;
 int   currentSpeed      = 160;
@@ -141,8 +140,7 @@ String buildStatusJson() {
   json += "\"front_cm\":"    + String(frontObstacleCm, 1)    + ",";
   json += "\"speed\":"       + String(currentSpeed)          + ",";
   json += "\"state\":\""     + currentState                  + "\",";
-  json += "\"event\":\""     + lastEvent                     + "\",";
-  json += "\"heading_deg\":" + String(headingDeg, 1)         + "";
+  json += "\"event\":\""     + lastEvent                     + "\"";
   json += "}";
   return json;
 }
@@ -257,12 +255,12 @@ void handleStatus() {
 
 void parseArduinoLine(String line) {
   line.trim();
-  // Format: DATA,<distance_m>,<target_m>,<remaining_m>,<front_cm>,<speed>,<state>,<event>,<heading_deg>
+  // Format: DATA,<distance_m>,<target_m>,<remaining_m>,<front_cm>,<speed>,<state>,<event>
   if (!line.startsWith("DATA,")) return;
 
-  int idx[8];
+  int idx[7];
   int start = 5;
-  for (int i = 0; i < 7; i++) {
+  for (int i = 0; i < 6; i++) {
     idx[i] = line.indexOf(',', start);
     if (idx[i] < 0) return;
     start = idx[i] + 1;
@@ -274,8 +272,7 @@ void parseArduinoLine(String line) {
   frontObstacleCm    = line.substring(idx[2] + 1, idx[3]).toFloat();
   currentSpeed       = line.substring(idx[3] + 1, idx[4]).toInt();
   currentState       = line.substring(idx[4] + 1, idx[5]);
-  lastEvent          = line.substring(idx[5] + 1, idx[6]);
-  headingDeg         = line.substring(idx[6] + 1).toFloat();
+  lastEvent          = line.substring(idx[5] + 1);
 
   // Immediately push every Arduino update to all connected SSE stream listeners
   broadcastSSE(buildStatusJson());
