@@ -1,9 +1,42 @@
 import os
 
+CALE_RADACINA_PROIECT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+
+def _incarca_dotenv(cale: str) -> int:
+    """
+    Încarcă variabilele din fișierul .env (rădăcina proiectului) în os.environ.
+    O variabilă din shell cu valoare NENVIDĂ are prioritate; dacă e goală sau lipsește
+    (ex. shell care a făcut `source .env` când valorile erau goale), preluăm din .env.
+    Returnează câte variabile a încărcat. Parser minimal: linii [export] KEY=VALUE.
+    """
+    if not os.path.exists(cale):
+        return 0
+    incarcate = 0
+    with open(cale, encoding="utf-8") as f:
+        for linie in f:
+            linie = linie.strip()
+            if linie.startswith("export "):
+                linie = linie[len("export "):].strip()
+            if not linie or linie.startswith("#") or "=" not in linie:
+                continue
+            cheie, _, valoare = linie.partition("=")
+            cheie = cheie.strip()
+            valoare = valoare.strip().strip('"').strip("'")
+            if cheie and not os.environ.get(cheie):  # gol în shell = nefolosit
+                os.environ[cheie] = valoare
+                incarcate += 1
+    return incarcate
+
+
+# .env din rădăcina proiectului e încărcat automat la import (vezi .gitignore/.env.example)
+DOTENV_VARIATILE = _incarca_dotenv(os.path.join(CALE_RADACINA_PROIECT, ".env"))
+DOTENV_INCARCAT = DOTENV_VARIATILE > 0
+
 MOD_TEST_INITIAL = True
 
-# Provider 1 (Principal): Mistral AI
-MISTRAL_API_KEY = os.environ.get("MISTRAL_API_KEY", "mstrl_Bznu40PZtoQo4Xl4RcKlWdwjNaQ82vVy_0ESpEo")
+# Provider 1 (Principal): Mistral AI — cheia vine DOAR din mediu/.env, niciodată hardcodată
+MISTRAL_API_KEY = os.environ.get("MISTRAL_API_KEY", "")
 MISTRAL_MODEL = "mistral-small-latest"  # Rapid, ieftin și excelent pe română + tag-uri structurate
 
 # Provider 2 (Rezervă): Google Gemini
@@ -71,8 +104,7 @@ REGULI DE PRIORITIZARE ȘI NATURALEȚE:
 """
 
 # --- Digital twin 3D (PySide6 nativ, încorporat în GUI) ---
-# Rădăcina proiectului, folosită de vizualizare_3d.py pentru a găsi modelele din models/
-CALE_RADACINA_PROIECT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+# CALE_RADACINA_PROIECT e definită mai sus (folosită și de vizualizare_3d.py pentru models/)
 
 # --- Robot fizic (ESP32 → Arduino), vezi firmware/ ---
 # Implicit aplicația pornește în modul ROBOT REAL (nu poate porni turul fără robot
