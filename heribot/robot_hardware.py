@@ -73,17 +73,16 @@ class RobotFizic:
         self._telemetrie_thread: threading.Thread | None = None
         self._ultima_stare = ""
 
+        # Nu facem ping blocant în constructor (poate rula în thread-ul GUI la startup):
+        # starea de conexiune e detectată de bucla de monitorizare din fundal.
         if self.activ:
-            self.conectat = self._ping()
-            if self.conectat:
-                self._log("Robot fizic conectat la " + self._baza_url)
-            else:
-                self._log(f"Robotul fizic NU răspunde la {self._baza_url} — comenzile vor fi ignorate (verifică HERIBOT_ESP32_URL).")
+            self._log(f"Mod robot fizic — verific conectarea la {self._baza_url} în fundal...")
 
     def seteaza_activ(self, activ: bool) -> bool:
         """
         Comută la runtime între robot real (True) și mod simulare (False).
-        Returnează True dacă robotul fizic răspunde (doar în modul real).
+        Non-blocant: nu face ping aici (poate fi apelat din thread-ul GUI);
+        `conectat` e actualizat de bucla de monitorizare / telemetrie din fundal.
         """
         with self._lock:
             self.activ = activ
@@ -91,12 +90,8 @@ class RobotFizic:
             self.conectat = False
             self.opreste_telemetrie()
             return False
-        self.conectat = self._ping()
-        if self.conectat:
-            self._log("Robot fizic conectat la " + self._baza_url)
-        else:
-            self._log(f"Robotul fizic NU răspunde la {self._baza_url}.")
-        return self.conectat
+        self.conectat = False  # va fi confirmat de prima citire /status din fundal
+        return False
 
     def este_conectat(self) -> bool:
         """Ping rapid către /status; actualizează și flag-ul `conectat`."""

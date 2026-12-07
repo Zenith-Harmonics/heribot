@@ -5,6 +5,7 @@ import time
 import random
 import hashlib
 import asyncio
+import threading
 import edge_tts
 import pygame
 from .config import VOCE_GHID, VOCI_DISPONIBILE, CACHE_DIR
@@ -63,6 +64,7 @@ class MotorVocal:
     def __init__(self):
         pygame.mixer.init(frequency=24000, buffer=512)
         self.cache_ram: dict[str, bytes] = {}
+        self._cache_lock = threading.Lock()  # preîncărcarea rulează în thread separat
         os.makedirs(CACHE_DIR, exist_ok=True)
 
     @staticmethod
@@ -109,9 +111,21 @@ class MotorVocal:
 
         return self._genereaza_fallback_offline(text)
 
+    def este_in_cache(self, text: str) -> bool:
+        """True dacă fraza are deja audio gata (RAM sau disc) — fără generare, non-blocant."""
+        with self._cache_lock:
+            if text in self.cache_ram:
+                return True
+        cheie_hash = hashlib.md5(f"{VOCE_GHID}:{text}".encode("utf-8")).hexdigest()
+        return os.path.exists(os.path.join(CACHE_DIR, f"{cheie_hash}.audio"))
+
     def obtine_audio(self, text: str) -> io.BytesIO | None:
-        if text in self.cache_ram:
-            return io.BytesIO(self.cache_ram[text])
+        # thread-safe: poate fi apelat și din thread-ul de preîncărcare în fundal;
+        # lock-ul acoperă doar cache-ul (generarea TTS rămâne în afara lock-ului,
+        # ca să nu blocheze worker-ul când vorbește)
+        with self._cache_lock:
+            if text in self.cache_ram:
+                return io.BytesIO(self.cache_ram[text])
 
         cheie_hash = hashlib.md5(f"{VOCE_GHID}:{text}".encode("utf-8")).hexdigest()
         cale_fisier = os.path.join(CACHE_DIR, f"{cheie_hash}.audio")
@@ -119,12 +133,14 @@ class MotorVocal:
         if os.path.exists(cale_fisier):
             with open(cale_fisier, "rb") as f:
                 date_audio = f.read()
-            self.cache_ram[text] = date_audio
+            with self._cache_lock:
+                self.cache_ram[text] = date_audio
             return io.BytesIO(date_audio)
 
         date_audio = self._genereaza_audio_rezilient(text)
         if date_audio:
-            self.cache_ram[text] = date_audio
+            with self._cache_lock:
+                self.cache_ram[text] = date_audio
             try:
                 with open(cale_fisier, "wb") as f:
                     f.write(date_audio)

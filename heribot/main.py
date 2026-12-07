@@ -28,6 +28,12 @@ from .gui import HeribotGUI
 from .robot_hardware import RobotFizic
 
 
+# Fraze fixe anunțate la poarta de start (preîncărcate în fundal, vorbite doar dacă
+# au deja audio în cache — altfel am bloca worker-ul pe generarea TTS la cache rece)
+FRAZA_BINE_VENIT = "Bun venit! Spune «start» ca să începem turul muzeului."
+FRAZA_ROBOT_DECONECTAT = "Robotul fizic nu este conectat. Pornește robotul sau comută pe mod simulare, apoi spune din nou start."
+
+
 def calculeaza_rms(raw_bytes: bytes) -> float:
     count = len(raw_bytes) // 2
     if count == 0:
@@ -95,7 +101,8 @@ class HeribotController:
         self._robot_conectat_ultim: bool | None = None
         self._start_blocat_anuntat = False  # anunțăm vocal/log blocarea doar o dată per episod
         if self.robot.activ:
-            self.robot.reset_odometrie()
+            # fără reset_odometrie() blocant aici (apel HTTP în thread-ul GUI la startup);
+            # odometria se resetează în fundal când bucla detectează robotul conectat
             self.robot.porneste_telemetrie()
         self.gui.seteaza_stare_robot(
             self.robot_real, self.robot.conectat, f" ({self.robot.adresa})" if self.robot_real else ""
@@ -110,15 +117,14 @@ class HeribotController:
         """
         self.robot_real = not self.robot_real
         self._start_blocat_anuntat = False
-        conectat = self.robot.seteaza_activ(self.robot_real)
+        # non-blocant: ping-ul și eticheta de conexiune vin din bucla de fundal (≤2s)
+        self.robot.seteaza_activ(self.robot_real)
         if self.robot_real:
-            if conectat:
-                self.robot.reset_odometrie()
-                self.robot.porneste_telemetrie()
-            self.gui.seteaza_stare_robot(True, conectat, f" ({self.robot.adresa})")
+            self.robot.porneste_telemetrie()
+            self.gui.seteaza_stare_robot(True, self.robot.conectat, f" ({self.robot.adresa})")
             self.gui.adauga_log(
                 "Sistem",
-                f"Mod ROBOT REAL — {'conectat la ' + self.robot.adresa if conectat else 'NU răspunde la ' + self.robot.adresa + ' (turul nu va porni până nu se conectează)'}",
+                f"Mod ROBOT REAL — verific conectarea la {self.robot.adresa} în fundal...",
                 "sys",
             )
         else:
@@ -139,11 +145,17 @@ class HeribotController:
                         f"Robot fizic {'conectat la ' + self.robot.adresa if conectat else 'deconectat de la ' + self.robot.adresa}",
                         "sys",
                     )
+                    if conectat:
+                        # la (re)conectare resetăm odometria — în fundal, nu blochează GUI-ul
+                        self.robot.reset_odometrie()
             time.sleep(2.0)
 
     def _poate_porni_turul(self) -> bool:
-        """Poarta de start: în mod ROBOT REAL, turul pornește doar cu robotul conectat."""
-        if self.robot_real and not self.robot.este_conectat():
+        """Poarta de start: în mod ROBOT REAL, turul pornește doar cu robotul conectat.
+        Folosește starea cache-uită `robot.conectat` (actualizată în fundal la fiecare 2s
+        de _bucla_conexiune_robot) — fără ping HTTP blocant aici, altfel fiecare «start»
+        ar îngheța worker-ul secunde întregi și ar pierde frazele următoare."""
+        if self.robot_real and not self.robot.conectat:
             if not self._start_blocat_anuntat:
                 # Anunțăm o singură dată per episod (log + răspuns vocal), ca să nu spamăm
                 # dacă utilizatorul repetă «start» cât timp robotul e deconectat.
@@ -153,9 +165,9 @@ class HeribotController:
                     f"Robotul fizic NU răspunde la {ESP32_URL} — pornește robotul sau comută pe SIMULARE (butonul 🤖 din header), apoi spune «start».",
                     "sys",
                 )
-                self._vorbeste_simplu(
-                    "Robotul fizic nu este conectat. Pornește robotul sau comută pe mod simulare, apoi spune din nou start."
-                )
+                # vorbim doar dacă fraza e deja în cache — altfel TTS-ul ar bloca worker-ul
+                if self.motor_vocal.este_in_cache(FRAZA_ROBOT_DECONECTAT):
+                    self._vorbeste_simplu(FRAZA_ROBOT_DECONECTAT)
                 self.gui.seteaza_stare(
                     "ASTEAPTA_START",
                     "▶️ ASTEAPT STARTUL TURULUI",
@@ -233,6 +245,8 @@ class HeribotController:
                       "Pentru a pune întrebări, spuneți stop sau întrebare.",
                       "Am ajuns la finalul turului nostru prin patrimoniul Bucovinei! Vă mulțumesc pentru vizită!",
                       "Vă mulțumesc pentru vizită! O zi frumoasă!",
+                      FRAZA_BINE_VENIT,
+                      FRAZA_ROBOT_DECONECTAT,
         ] + TOATE_REPLICILE_CONECTOR
 
         for obj in self.traseu.obiective:
@@ -594,7 +608,10 @@ class HeribotController:
         return False
 
     def _worker_principal(self):
-        self._preincarca_replici_fixe()
+        # Preîncărcarea vocilor (TTS) poate dura mult la cache rece — o rulăm în fundal,
+        # ca să nu amâne intrarea în bucla de ascultare (utilizatorul poate spune «start»
+        # imediat după calibrare, fără să aștepte generarea replicilor).
+        threading.Thread(target=self._preincarca_replici_fixe, daemon=True, name="preincarcare-voce").start()
         if self.inchide_app_event.is_set():
             return
 
@@ -643,6 +660,20 @@ class HeribotController:
             self.gui.adauga_log(
                 "Sistem", "Aștept startul turului — voce («start»), buton ▶️ START sau «start» în chat.", "sys"
             )
+            # Prompt vocal o singură dată: utilizatorul știe că microfonul e deja live
+            # și poate spune «start» imediat, fără să aștepte după preîncărcarea vocilor.
+            # Vorbim doar dacă fraza e deja în cache (preîncărcată în fundal).
+            if (
+                source is not None
+                and self.mic_activ_event.is_set()
+                and self.motor_vocal.este_in_cache(FRAZA_BINE_VENIT)
+            ):
+                self._vorbeste_simplu(FRAZA_BINE_VENIT)
+                self.gui.seteaza_stare(
+                    "ASTEAPTA_START",
+                    "▶️ ASTEAPT STARTUL TURULUI",
+                    "Spune «start» sau apasă ▶️ START / scrie «start» în chat",
+                )
             if not self._asteapta_start(recognizer, source):
                 return
             self.robot.mergi_la_obiectiv(
