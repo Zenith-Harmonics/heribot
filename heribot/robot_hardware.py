@@ -10,7 +10,9 @@ Serverul ESP32 (implicit http://heribot.local, vezi mDNS în firmware) expune:
     GET /move?dir=forward|backward|left|right|stop[&speed=NNN]
     GET /move?meters=1.5[&speed=NNN]
     GET /reset                  reset odometrie la 0
-    GET /status                 telemetrie JSON: {robot, distance_m, target_m, speed, state}
+    GET /status                 telemetrie JSON: {distance_m, target_m, remaining_m, front_cm, speed, state, event}
+    GET /events                 stream SSE cu aceleași JSON-uri, push la fiecare update Arduino (folosit
+                                de aplicație pentru sincronizare în timp real; /status rămâne fallback de polling)
 
 Activare prin variabile de mediu (vezi .env.example):
     HERIBOT_ROBOT=1                 pornește integrarea
@@ -20,6 +22,7 @@ Demo fără robot fizic (pornește un server mock și trimite comenzi):
     python -m heribot.robot_hardware
 """
 
+import json
 import threading
 import time
 
@@ -56,9 +59,9 @@ class RobotFizic:
 
     def __init__(self, on_log=None, activ: bool | None = None, on_pozitie=None):
         """
-        on_pozitie: callback opțional `on_pozitie(distanta_m, stare)` apelat la fiecare
-        citire de telemetrie — sursa de adevăr pentru poziția robotului (folosită
-        și pentru sincronizarea digital twin-ului).
+        on_pozitie: callback opțional `on_pozitie(distanta_m, stare, event)` apelat la fiecare
+        telemetrie — sursa de adevăr pentru poziția robotului (folosită și pentru
+        sincronizarea digital twin-ului).
         """
         self.on_log = on_log
         self.on_pozitie = on_pozitie
@@ -71,6 +74,7 @@ class RobotFizic:
         self._lock = threading.Lock()
         self._telemetrie_event = threading.Event()
         self._telemetrie_thread: threading.Thread | None = None
+        self._sse_thread: threading.Thread | None = None
         self._ultima_stare = ""
 
         if self.activ:
@@ -210,38 +214,76 @@ class RobotFizic:
         except (httpx.HTTPError, ValueError):
             return None
 
-    def porneste_telemetrie(self, interval: float = 1.0):
-        """Pornește un thread care citește /status și raportează schimbările de stare."""
-        if not self.activ or self._telemetrie_thread is not None:
+    def _proceseaza_status(self, stare: dict):
+        """Procesează un pachet de telemetrie (din /status sau din stream-ul SSE /events)."""
+        self.conectat = True
+        self._distanta_telemetrie = float(stare.get("distance_m", 0.0))
+        if self.on_pozitie:
+            try:
+                self.on_pozitie(
+                    self._distanta_telemetrie,
+                    stare.get("state", ""),
+                    stare.get("event", ""),
+                )
+            except Exception as e:
+                self._log(f"Eroare callback poziție: {e}")
+        if stare.get("state") != self._ultima_stare:
+            self._ultima_stare = stare.get("state", "")
+            self._log(
+                f"Telemetrie: {stare.get('state')} | distanță {stare.get('distance_m')} m "
+                f"| țintă {stare.get('target_m')} m | viteză {stare.get('speed')}"
+            )
+
+    def porneste_telemetrie(self, interval: float = 2.0):
+        """
+        Pornește telemetria bidirecțională: thread SSE pe /events (push la fiecare update
+        Arduino, ~200ms când robotul se mișcă) + thread de polling pe /status ca fallback.
+        """
+        if not self.activ:
             return
 
-        def _bucla():
-            while not self._telemetrie_event.is_set():
-                stare = self.status()
-                self.conectat = stare is not None
-                if stare is not None:
-                    self._distanta_telemetrie = float(stare.get("distance_m", 0.0))
-                    if self.on_pozitie:
-                        try:
-                            self.on_pozitie(self._distanta_telemetrie, stare.get("state", ""))
-                        except Exception as e:
-                            self._log(f"Eroare callback poziție: {e}")
-                    if stare.get("state") != self._ultima_stare:
-                        self._ultima_stare = stare.get("state", "")
-                        self._log(
-                            f"Telemetrie: {stare.get('state')} | distanță {stare.get('distance_m')} m "
-                            f"| țintă {stare.get('target_m')} m | viteză {stare.get('speed')}"
-                        )
-                self._telemetrie_event.wait(interval)
+        if self._sse_thread is None:
+            def _bucla_sse():
+                while not self._telemetrie_event.is_set():
+                    try:
+                        # stream infinit; read fără timeout — reconectăm dacă pică
+                        cu_timeout = httpx.Timeout(connect=5.0, read=None, write=5.0, pool=5.0)
+                        with self._client.stream("GET", f"{self._baza_url}/events", timeout=cu_timeout) as r:
+                            r.raise_for_status()
+                            for linie in r.iter_lines():
+                                if self._telemetrie_event.is_set():
+                                    break
+                                if linie.startswith("data:"):
+                                    try:
+                                        self._proceseaza_status(json.loads(linie[5:].strip()))
+                                    except ValueError:
+                                        continue
+                    except httpx.HTTPError:
+                        self.conectat = False
+                        self._telemetrie_event.wait(2.0)
 
-        self._telemetrie_thread = threading.Thread(target=_bucla, daemon=True, name="robot-telemetrie")
-        self._telemetrie_thread.start()
+            self._sse_thread = threading.Thread(target=_bucla_sse, daemon=True, name="robot-sse")
+            self._sse_thread.start()
+
+        if self._telemetrie_thread is None:
+            def _bucla_poll():
+                while not self._telemetrie_event.is_set():
+                    stare = self.status()
+                    self.conectat = stare is not None
+                    if stare is not None:
+                        self._proceseaza_status(stare)
+                    self._telemetrie_event.wait(interval)
+
+            self._telemetrie_thread = threading.Thread(target=_bucla_poll, daemon=True, name="robot-telemetrie")
+            self._telemetrie_thread.start()
 
     def opreste_telemetrie(self):
         self._telemetrie_event.set()
-        if self._telemetrie_thread is not None:
-            self._telemetrie_thread.join(timeout=3)
-            self._telemetrie_thread = None
+        for nume in ("_telemetrie_thread", "_sse_thread"):
+            th = getattr(self, nume)
+            if th is not None:
+                th.join(timeout=3)
+                setattr(self, nume, None)
 
     def inchide(self):
         """La închiderea aplicației: oprește robotul și telemetria."""

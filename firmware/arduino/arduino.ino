@@ -156,7 +156,7 @@ float getDistanceMeters() {
 // Streams: DATA,<distance_m>,<target_m>,<remaining_m>,<front_cm>,<speed>,<state>,<event>
 void sendTelemetry(const char* eventName) {
   float dist = getDistanceMeters();
-  float rem = (robotState == "MOVING_DIST" || robotState == "OBSTACLE_WAIT") ? (activeTargetM - dist) : 0.0;
+  float rem = (robotState == "MOVING_DIST" || robotState == "OBSTACLE_WAIT") ? abs(activeTargetM - dist) : 0.0;
   float safeFront = (frontDistCm > 400.0) ? -1.0 : frontDistCm;
 
   Serial.print("DATA,");
@@ -211,11 +211,14 @@ void stopRobot(const char* eventName) {
   sendTelemetry(eventName);
 }
 
-void driveExactMeters(float targetMeters, uint8_t baseSpeed) {
-  resetOdometry();
-  activeTargetM = targetMeters;
-  uint8_t dir = (targetMeters >= 0) ? FORWARD : BACKWARD;
-  float goal = abs(targetMeters);
+void driveExactMeters(float deltaMeters, uint8_t baseSpeed) {
+  // Odometria rămâne ABSOLUTĂ pe tot coridorul (reset doar la 'C' din aplicație).
+  // M e delta RELATIV față de poziția curentă — dacă am face resetOdometry() aici,
+  // telemetria distance_m ar deveni relativă și aplicația (twin 3D) s-ar desincroniza.
+  float startDist = getDistanceMeters();
+  activeTargetM = startDist + deltaMeters;
+  uint8_t dir = (deltaMeters >= 0) ? FORWARD : BACKWARD;
+  float goal = abs(deltaMeters);
   setRobotState("MOVING_DIST", "MOVE_STARTED");
 
   while (true) {
@@ -241,7 +244,7 @@ void driveExactMeters(float targetMeters, uint8_t baseSpeed) {
 
     setRobotState("MOVING_DIST", "MOVE_RESUMED");
 
-    float traveled = abs(getDistanceMeters());
+    float traveled = abs(getDistanceMeters() - startDist);
     float remaining = goal - traveled;
     if (remaining <= 0.0) break;
 

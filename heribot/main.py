@@ -26,7 +26,7 @@ from obiective import ManagerTraseu
 from ai_client import AssistantAI
 from audio_engine import MotorVocal, TOATE_REPLICILE_CONECTOR
 from gui import HeribotGUI
-from robot_hardware import RobotFizic
+from robot_hardware import RobotFizic, DISTANTE_OBIECTIVE
 
 
 
@@ -167,18 +167,35 @@ class HeribotController:
         self._start_blocat_anuntat = False
         return True
 
-    def _on_robot_telemetrie(self, distanta_m: float, stare_robot: str):
+    def _on_robot_telemetrie(self, distanta_m: float, stare_robot: str, event: str = ""):
         """
         Sincronizare digital twin ↔ robot fizic: poziția virtuală vine din odometria
-        reală (encodere), raportată de ESP32 prin /status — sursa de adevăr.
+        reală (encodere), raportată de ESP32 prin /events (SSE) + /status — sursa de adevăr.
         """
         self.gui.twin_widget.seteaza_distanta(distanta_m)
         if stare_robot == "MOVING_DIST":
             self.gui.seteaza_stare(
                 "DEPLASARE", "🚶 ROBOTUL SE DEPLASEAZĂ...", f"distanță parcursă: {distanta_m:.2f} m"
             )
-        elif stare_robot == "IDLE" and self.gui.stare_curenta == "DEPLASARE":
-            self.gui.seteaza_stare("ASCULTA", "🎤 TE ASCULT", "Vorbește clar sau scrie în chat")
+        elif stare_robot == "OBSTACLE_WAIT":
+            self.gui.seteaza_stare(
+                "INTRERUPT", "⚠️ OBSTACOL ÎN FAȚĂ", f"aștept eliberarea — poziție {distanta_m:.2f} m"
+            )
+        elif stare_robot == "IDLE":
+            if event == "TARGET_REACHED":
+                # Snap absolut: la ajungerea la țintă, twin-ul sare exact pe ancora
+                # obiectivului curent — anulează deriva acumulată a odometriei.
+                obj = self.traseu.obtine_curent()
+                ancora = DISTANTE_OBIECTIVE.get(obj.get("id"))
+                if ancora is not None and abs(distanta_m - ancora) > 0.02:
+                    self.gui.adauga_log(
+                        "Sistem",
+                        f"Corecție poziție twin: {distanta_m:.2f} m -> ancora {ancora:.2f} m (obiectiv {obj.get('id')}).",
+                        "sys",
+                    )
+                    self.gui.twin_widget.seteaza_distanta(ancora)
+            if self.gui.stare_curenta in ("DEPLASARE", "INTRERUPT"):
+                self.gui.seteaza_stare("ASCULTA", "🎤 TE ASCULT", "Vorbește clar sau scrie în chat")
 
     def _comuta_mod_ai(self) -> bool:
         if not self.ai.are_chei_api and self.ai.mod_test:
