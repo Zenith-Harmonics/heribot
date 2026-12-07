@@ -15,10 +15,13 @@ from PySide6.QtWidgets import (
     QProgressBar,
     QComboBox,
     QSizePolicy,
-    QTabWidget,
+    QSplitter,
 )
 
+
 from vizualizare_3d import Twin3DWidget
+from config import COMENZI_START
+
 
 
 class _UIBridge(QObject):
@@ -26,6 +29,7 @@ class _UIBridge(QObject):
     sig_stare = Signal(str, str, str, float)
     sig_log = Signal(str, str, str)
     sig_obiectiv = Signal(dict, int, int)
+    sig_robot = Signal(bool, bool, str)  # (robot_real, conectat, detaliu)
     sig_inchide = Signal()
 
 
@@ -41,6 +45,8 @@ class AvatarWidget(QWidget):
         "VORBESTE": "#38BDF8",
         "INTRERUPT": "#F87171",
         "MUT": "#64748B",
+        "ASTEAPTA_START": "#A78BFA",
+        "DEPLASARE": "#FB923C",
     }
 
     def __init__(self, parent=None):
@@ -246,8 +252,10 @@ class HeribotGUI(QWidget):
         on_opreste_audio_fn,
         on_comuta_mod_fn,
         on_toggle_mic_fn,
+        on_comuta_robot_fn=None,
         mod_test_initial: bool = True,
         mic_activ_initial: bool = True,
+        robot_real_initial: bool = True,
         on_stare_3d_fn=None,
     ):
         super().__init__()
@@ -257,6 +265,8 @@ class HeribotGUI(QWidget):
         self.on_opreste_audio = on_opreste_audio_fn
         self.on_comuta_mod = on_comuta_mod_fn
         self.on_toggle_mic = on_toggle_mic_fn
+        self.on_comuta_robot = on_comuta_robot_fn
+        self.robot_real = robot_real_initial  # True = robot fizic, False = simulare
         # Callback către digital twin-ul 3D live (setat de controller după creare)
         self.on_stare_3d = on_stare_3d_fn
 
@@ -278,6 +288,7 @@ class HeribotGUI(QWidget):
         self.bridge.sig_stare.connect(self._slot_seteaza_stare)
         self.bridge.sig_log.connect(self._slot_adauga_log)
         self.bridge.sig_obiectiv.connect(self._slot_actualizeaza_obiectiv)
+        self.bridge.sig_robot.connect(self._slot_stare_robot)
         self.bridge.sig_inchide.connect(self.close)
 
         # Widget-ul digital twin 3D (OpenGL nativ), încorporat ca tab în interfață
@@ -296,10 +307,7 @@ class HeribotGUI(QWidget):
         self.timer_animatie.start(45)
 
     def _construieste_interfata(self):
-        # === FILE CU TAB-URI: panoul ghidului + digital twin 3D live ===
-        self.tabs = QTabWidget()
-        pagina_principala = QWidget()
-        root_layout = QVBoxLayout(pagina_principala)
+        root_layout = QVBoxLayout(self)
         root_layout.setContentsMargins(0, 0, 0, 0)
         root_layout.setSpacing(0)
 
@@ -331,22 +339,38 @@ class HeribotGUI(QWidget):
         self.btn_mod.clicked.connect(self._click_comuta_mod)
         header_layout.addWidget(self.btn_mod)
 
+        # Indicator stare conexiune robot fizic (actualizat de controller prin semnal)
+        self.lbl_robot = QLabel()
+        self.lbl_robot.setStyleSheet("font-size: 12px; font-weight: bold; color: #94A3B8; padding: 0 6px;")
+        header_layout.addWidget(self.lbl_robot)
+
+        # Toggle robot real ↔ simulare
+        self.btn_robot = QPushButton()
+        self.btn_robot.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_robot.setToolTip("Comută între robotul fizic (ESP32) și modul simulare")
+        self.btn_robot.clicked.connect(self._click_comuta_robot)
+        header_layout.addWidget(self.btn_robot)
+
         root_layout.addWidget(header)
 
-        # === CORP PRINCIPAL (2 COLOANE) ===
+        # === CORP PRINCIPAL (3 zone redimensionabile: bară laterală | twin 3D | panou drept) ===
         body_widget = QWidget()
         body_layout = QHBoxLayout(body_widget)
         body_layout.setContentsMargins(20, 16, 20, 20)
-        body_layout.setSpacing(16)
 
-        # --- COLOANA STÂNGĂ ---
-        left_col = QVBoxLayout()
+        splitter = QSplitter(Qt.Orientation.Horizontal)
+        splitter.setChildrenCollapsible(False)
+
+        # --- BARA LATERALĂ STÂNGA (avatar + control rapid), lățime fixă ---
+        sidebar = QWidget()
+        sidebar.setFixedWidth(300)
+        left_col = QVBoxLayout(sidebar)
+        left_col.setContentsMargins(0, 0, 0, 0)
         left_col.setSpacing(14)
 
         # Card Avatar
         avatar_card = QFrame()
         avatar_card.setObjectName("Card")
-        avatar_card.setFixedWidth(304)
         avatar_layout = QVBoxLayout(avatar_card)
         avatar_layout.setContentsMargins(18, 16, 18, 16)
         avatar_layout.setAlignment(Qt.AlignmentFlag.AlignCenter)
@@ -370,7 +394,6 @@ class HeribotGUI(QWidget):
         # Card Control Rapid
         ctrl_card = QFrame()
         ctrl_card.setObjectName("Card")
-        ctrl_card.setFixedWidth(304)
         ctrl_layout = QVBoxLayout(ctrl_card)
         ctrl_layout.setContentsMargins(18, 16, 18, 16)
         ctrl_layout.setSpacing(9)
@@ -383,6 +406,12 @@ class HeribotGUI(QWidget):
         self.btn_mic_ctrl.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_mic_ctrl.clicked.connect(self._click_toggle_mic)
         ctrl_layout.addWidget(self.btn_mic_ctrl)
+
+        self.btn_start = QPushButton("▶️ START TUR")
+        self.btn_start.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_start.setStyleSheet("background-color: #34D399; color: #0F172A;")
+        self.btn_start.clicked.connect(self.comanda_start)
+        ctrl_layout.addWidget(self.btn_start)
 
         self.btn_stop = QPushButton("✋ STOP VOCE (Space)")
         self.btn_stop.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -422,11 +451,37 @@ class HeribotGUI(QWidget):
 
         ctrl_layout.addStretch()
         left_col.addWidget(ctrl_card)
+        left_col.addStretch()
 
-        body_layout.addLayout(left_col)
+        splitter.addWidget(sidebar)
 
-        # --- COLOANA DREAPTĂ ---
-        right_col = QVBoxLayout()
+        # --- ZONA CENTRALĂ: digital twin 3D live, cel mai mare panou (ocupă tot spațiul rămas) ---
+        card_3d = QFrame()
+        card_3d.setObjectName("Card")
+        layout_3d = QVBoxLayout(card_3d)
+        layout_3d.setContentsMargins(12, 10, 12, 12)
+        layout_3d.setSpacing(8)
+
+        header_3d = QHBoxLayout()
+        lbl_3d = QLabel("🗺️ MUZEU 3D (live)")
+        lbl_3d.setObjectName("SectionHeader")
+        header_3d.addWidget(lbl_3d)
+        header_3d.addStretch()
+        self.btn_camera_3d = QPushButton("🎥 Urmărire")
+        self.btn_camera_3d.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_camera_3d.clicked.connect(self._click_camera_3d)
+        header_3d.addWidget(self.btn_camera_3d)
+        layout_3d.addLayout(header_3d)
+
+        self.twin_widget.setMinimumSize(480, 360)
+        layout_3d.addWidget(self.twin_widget, stretch=1)
+        splitter.addWidget(card_3d)
+
+        # --- PANOUL DREPT (obiectiv curent + chat) ---
+        right_panel = QWidget()
+        right_panel.setFixedWidth(430)
+        right_col = QVBoxLayout(right_panel)
+        right_col.setContentsMargins(0, 0, 0, 0)
         right_col.setSpacing(14)
 
         # Card Obiectiv Curent
@@ -504,49 +559,36 @@ class HeribotGUI(QWidget):
         chat_layout.addLayout(input_row)
         right_col.addWidget(chat_card)
 
-        body_layout.addLayout(right_col)
-        root_layout.addWidget(body_widget)
+        splitter.addWidget(right_panel)
 
-        self.tabs.addTab(pagina_principala, "🎛️ Panou ghid")
-        self.tabs.addTab(self._construieste_tab_3d(), "🗺️ Muzeu 3D (live)")
-        layout_extern = QVBoxLayout(self)
-        layout_extern.setContentsMargins(0, 0, 0, 0)
-        layout_extern.addWidget(self.tabs)
+        # Împărțire inițială: bară îngustă, twin 3D mare în centru, chat în dreapta.
+        # Stretch factor 1 doar pe centru => tot spațiul suplimentar (ex. la maximizare)
+        # merge către panoul 3D; utilizatorul poate oricum trage de handlerele splitter-ului.
+        splitter.setStretchFactor(0, 0)
+        splitter.setStretchFactor(1, 1)
+        splitter.setStretchFactor(2, 0)
+        splitter.setSizes([300, 800, 430])
+
+        body_layout.addWidget(splitter)
+        root_layout.addWidget(body_widget)
 
         self._actualizeaza_stil_butoane_mod()
         self._actualizeaza_stil_butoane_mic()
-
-    def _construieste_tab_3d(self) -> QWidget:
-        """Tab-ul cu digital twin-ul 3D: widget OpenGL live + buton de comutare cameră."""
-        pagina = QWidget()
-        layout = QVBoxLayout(pagina)
-        layout.setContentsMargins(8, 8, 8, 8)
-
-        bara = QHBoxLayout()
-        lbl = QLabel("DIGITAL TWIN 3D — poziția robotului în muzeu, live")
-        lbl.setObjectName("SubtitleLabel")
-        bara.addWidget(lbl)
-        bara.addStretch()
-
-        self.btn_camera_3d = QPushButton("🎥 Cameră: Urmărire robot")
-        self.btn_camera_3d.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.btn_camera_3d.clicked.connect(self._click_camera_3d)
-        bara.addWidget(self.btn_camera_3d)
-        layout.addLayout(bara)
-
-        layout.addWidget(self.twin_widget, stretch=1)
-        return pagina
+        self._actualizeaza_stil_buton_robot()
+        self._slot_stare_robot(self.robot_real, False, "verificare conexiune...")
 
     def _click_camera_3d(self):
         """Comută camera twin-ului între urmărire robot și vedere de ansamblu."""
-        actual = "ansamblu" if self.btn_camera_3d.text().endswith("Ansamblu") else "urmarire"
+        actual = "ansamblu" if self.btn_camera_3d.text() == "🎥 Ansamblu" else "urmarire"
         nou = "urmarire" if actual == "ansamblu" else "ansamblu"
         self.twin_widget.seteaza_camera(nou)
-        self.btn_camera_3d.setText(
-            "🎥 Cameră: Urmărire robot" if nou == "urmarire" else "🎥 Cameră: Ansamblu"
-        )
+        self.btn_camera_3d.setText("🎥 Urmărire" if nou == "urmarire" else "🎥 Ansamblu")
 
     def _configureaza_scurtaturi(self):
+        # F11 comută între maximized și normal (implicit e maximized, vezi main.py)
+        sc_full = QShortcut(QKeySequence(Qt.Key.Key_F11), self)
+        sc_full.activated.connect(self._toggle_fullscreen)
+
         sc_stop = QShortcut(QKeySequence(Qt.Key.Key_Space), self)
         sc_stop.activated.connect(self._on_space_shortcut)
 
@@ -656,11 +698,49 @@ class HeribotGUI(QWidget):
         self.mod_test = self.on_comuta_mod()
         self._actualizeaza_stil_butoane_mod()
 
+    # --------------------------------------------------------------------------
+    # ROBOT FIZIC ↔ SIMULARE
+    # --------------------------------------------------------------------------
+    def seteaza_stare_robot(self, robot_real: bool, conectat: bool, detaliu: str = ""):
+        """Apelabil din worker thread — marchează în header dacă robotul fizic răspunde."""
+        self.bridge.sig_robot.emit(robot_real, conectat, detaliu)
+
+    def _slot_stare_robot(self, robot_real: bool, conectat: bool, detaliu: str):
+        if not robot_real:
+            self.lbl_robot.setText("🖥️ ROBOT: SIMULARE")
+            self.lbl_robot.setStyleSheet("font-size: 12px; font-weight: bold; color: #94A3B8; padding: 0 6px;")
+        elif conectat:
+            self.lbl_robot.setText(f"🤖 ● conectat{detaliu}")
+            self.lbl_robot.setStyleSheet("font-size: 12px; font-weight: bold; color: #34D399; padding: 0 6px;")
+        else:
+            self.lbl_robot.setText("🤖 ○ deconectat")
+            self.lbl_robot.setStyleSheet("font-size: 12px; font-weight: bold; color: #F87171; padding: 0 6px;")
+
+    def _actualizeaza_stil_buton_robot(self):
+        if self.robot_real:
+            self.btn_robot.setText("🤖 ROBOT: REAL")
+            self.btn_robot.setStyleSheet("background-color: #38BDF8; color: #0F172A; padding: 7px 14px;")
+        else:
+            self.btn_robot.setText("🖥️ ROBOT: SIMULARE")
+            self.btn_robot.setStyleSheet("background-color: #475569; color: #F8FAFC; padding: 7px 14px;")
+
+    def _click_comuta_robot(self):
+        if self.on_comuta_robot is not None:
+            self.robot_real = self.on_comuta_robot()
+            self._actualizeaza_stil_buton_robot()
+
     def _click_toggle_mic(self):
         self.mic_activ = self.on_toggle_mic()
         self._actualizeaza_stil_butoane_mic()
         if not self.mic_activ:
             self.entry_intrebare.setFocus()
+
+    def _toggle_fullscreen(self):
+        # F11 comută între maximized (cu decorații de fereastră) și normal
+        if self.isMaximized():
+            self.showNormal()
+        else:
+            self.showMaximized()
 
     def _on_space_shortcut(self):
         if not self.entry_intrebare.hasFocus():
@@ -681,6 +761,10 @@ class HeribotGUI(QWidget):
         self.oprire_voce_event.set()
         self.on_opreste_audio()
         self.comenzi_ui.put(("GOTO", str(obj_id)))
+
+    def comanda_start(self):
+        """Pornește turul din interfață (alternativ la vocea «start»)."""
+        self.comenzi_ui.put(("START", ""))
 
     def comanda_stop(self):
         self.oprire_voce_event.set()
@@ -705,7 +789,11 @@ class HeribotGUI(QWidget):
         self.entry_intrebare.clear()
         self.oprire_voce_event.set()
         self.on_opreste_audio()
-        self.comenzi_ui.put(("TEXT_QUERY", text))
+        # «start» în chat pornește turul, ca și comanda vocală
+        if text.lower() in COMENZI_START:
+            self.comenzi_ui.put(("START", ""))
+        else:
+            self.comenzi_ui.put(("TEXT_QUERY", text))
 
     def closeEvent(self, event):
         self.inchide_app_event.set()

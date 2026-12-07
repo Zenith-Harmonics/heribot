@@ -49,18 +49,6 @@ from config import CALE_RADACINA_PROIECT
 CALE_MUZEU = os.path.join(CALE_RADACINA_PROIECT, "models", "muzeu_bucovina.glb")
 CALE_ROBOT = os.path.join(CALE_RADACINA_PROIECT, "models", "robot_mecanum.glb")
 
-# Aceleași culori de stare ca în gui.py
-CULORI_STARE = {
-    "INIT": (0.984, 0.749, 0.141),
-    "CALIBRARE": (0.984, 0.749, 0.141),
-    "ASCULTA": (0.204, 0.827, 0.600),
-    "CAPTEAZA_VOCE": (0.639, 0.898, 0.208),
-    "PROCESEAZA": (0.984, 0.749, 0.141),
-    "VORBESTE": (0.220, 0.745, 0.973),
-    "INTRERUPT": (0.973, 0.443, 0.443),
-    "MUT": (0.392, 0.455, 0.545),
-}
-
 # Ordinea obiectivelor din tur (oglindă din obiective.py): id -> (prefix exponat, parte)
 ORDINE_OBIECTIVE = {
     1: ("L1", "Stânga"),
@@ -74,7 +62,6 @@ ORDINE_OBIECTIVE = {
 DISTANTA_ANCHORA = 0.55   # la ce distanță de perete se oprește robotul (m)
 CULOARE_MARCAJ = (0.05, 0.60, 0.95)
 ALPHA_STICLA = 0.22       # transparența vitrinelor
-Z_BALIZA = 0.45
 
 # Pozițiile luminilor punctiforme din tavan, după luminile Point_* din model
 # (coordonate trimesh: y în sus, coridorul spre -Z)
@@ -169,6 +156,38 @@ def este_sticla(mesh: trimesh.Trimesh) -> bool:
         return False
 
 
+def construieste_franghie(x: float, z0: float, z1: float, y_cap: float = 0.88,
+                          sag: float = 0.31, segmente: int = 48, latime: float = 0.024) -> trimesh.Trimesh:
+    """
+    Frânghie netedă (profil catenară) între două bile de stâlp, construită de la zero.
+    Înlocuiește geometria din muzeu_bucovina.glb pentru nodurile *Rope* (unele au
+    vârfuri corupte — spike în sus peste bilă — și doar 13 stații, deci colțuroase).
+    Fațetele sunt duplicate cu ambele orientări ca să fie vizibile din orice parte.
+    """
+    ts = np.linspace(0.0, 1.0, segmente + 1)
+    zs = z0 + (z1 - z0) * ts
+    ys = y_cap - sag * (1.0 - (2.0 * ts - 1.0) ** 2)
+    verts = np.empty((2 * (segmente + 1), 3), dtype=np.float64)
+    verts[0::2] = np.column_stack([np.full_like(zs, x - latime / 2), ys, zs])
+    verts[1::2] = np.column_stack([np.full_like(zs, x + latime / 2), ys, zs])
+    fete = []
+    for i in range(segmente):
+        a = 2 * i
+        fete.append([a, a + 1, a + 3])
+        fete.append([a, a + 3, a + 2])
+        fete.append([a, a + 3, a + 1])  # fața inversă
+        fete.append([a, a + 2, a + 3])
+    # normale explicite spre interiorul coridorului (altfel shader-ul primește ~0 și
+    # frânghia iese albă); fațetele duble o fac vizibilă din ambele părți
+    normala = np.array([-np.sign(x) if x != 0 else 1.0, 0.0, 0.0])
+    return trimesh.Trimesh(
+        vertices=verts,
+        faces=np.array(fete),
+        vertex_normals=np.tile(normala, (len(verts), 1)),
+        process=False,
+    )
+
+
 def incarca_meshuri_din_glb(cale: str) -> list:
     """
     Returnează [(trimesh.Trimesh în coordonate lume, culoare, este_sticla), ...]
@@ -208,9 +227,8 @@ def calculeaza_ancore(scena) -> dict:
         centru = (grupuri[prefix]["min"] + grupuri[prefix]["max"]) / 2
         semn = 1.0 if centru[0] > 0 else -1.0
         pozitie = (semn * DISTANTA_ANCHORA, 0.0, float(centru[2]))
-        # robotul e răsturnat la încărcare (vezi _incarca_modele), deci „înainte” e +Z:
-        # unghiurile de orientare sunt negate față de convenția inițială
-        rotatie = -90.0 if parte == "Stânga" else 90.0
+        # după răsturnarea modelului, „înainte” e -Z: RotY(+90) îl îndreaptă spre -X (Stânga)
+        rotatie = 90.0 if parte == "Stânga" else -90.0
         ancore[id_ob] = (pozitie, rotatie)
     return ancore
 
@@ -340,15 +358,18 @@ class Twin3DWidget(QOpenGLWidget):
         self._id_obiectiv = 1
         self._tinta_poz = None
         self._tinta_rot = 0.0
+        self._odometrie_activ = False  # True când poziția vine din telemetria robotului fizic
 
-        # Poziția robotului (pornire la intrare, orientat înspre coridor = -Z)
+        # Poziția robotului la intrare. După răsturnarea modelului, „înainte” e -Z
+        # (roțile F sunt la z mai mare în glTF, iar răsturnarea inversează sensul),
+        # deci rot = 0 îl orientează deja înspre coridor (-Z), nu spre perete.
         self.robot_poz = np.array([0.0, 0.0, -1.0], dtype=np.float32)
         self.robot_rot = 0.0
 
         # Orbită cameră în modul urmărire. Valorile curente sunt „eased” spre ținte,
         # ca mișcarea să fie fluidă (fără sărituri când tragem de mouse sau când
         # robotul se rotește la un exponat nou).
-        self._yaw, self._yaw_t = 0.0, 0.0
+        self._yaw, self._yaw_t = 0.0, 0.0  # camera în spate la start (robotul privește -Z)
         self._pitch, self._pitch_t = 0.45, 0.45
         self._distanta, self._distanta_t = 2.8, 2.8
         self._ochi_actual = None  # poziția camerei, interpolată lin spre cea dorită
@@ -380,7 +401,10 @@ class Twin3DWidget(QOpenGLWidget):
             return
         with self._lock:
             self._id_obiectiv = id_ob
-            self._tinta_poz = np.array(ancora[0], dtype=np.float32)
+            # când robotul fizic e sincronizat prin odometrie, poziția vine de la el;
+            # păstrăm doar orientarea spre exponat
+            if not self._odometrie_activ:
+                self._tinta_poz = np.array(ancora[0], dtype=np.float32)
             self._tinta_rot = ancora[1]
         # camera revine în spatele robotului (în coordonate lume, nu relative la robot)
         self._yaw_t = math.radians(ancora[1])
@@ -391,6 +415,18 @@ class Twin3DWidget(QOpenGLWidget):
         """Comută camera: "urmarire" (robot) sau "ansamblu"."""
         with self._lock:
             self._camera = "ansamblu" if mod == "ansamblu" else "urmarire"
+
+    def seteaza_distanta(self, distanta_m: float):
+        """
+        Sincronizare cu robotul fizic: poziția pe coridor vine din odometria lui
+        (distanță măsurată de encodere, în metri de la intrare). Robotul virtual
+        sare la z = -distanță; când odometria e activă, poziția nu mai e condusă
+        de ancore, doar orientarea (la schimbarea obiectivului).
+        """
+        with self._lock:
+            self._odometrie_activ = True
+            self._tinta_poz = np.array([0.0, 0.0, -float(distanta_m)], dtype=np.float32)
+        self.robot_poz[2] = -float(distanta_m)
 
     def inchide(self):
         """Oprește bucla de randare (la închiderea aplicației)."""
@@ -436,6 +472,14 @@ class Twin3DWidget(QOpenGLWidget):
             mesh = scena_muzeu.geometry[nume_geom].copy()
             mesh.apply_transform(matrice)
             culoare = culoare_material(mesh)
+            if "Rope" in nume_geom:
+                # geometria frânghiilor din GLB e coruptă/coarse — o reconstruim netedă
+                v = mesh.vertices
+                mesh = construieste_franghie(
+                    x=float(v[:, 0].mean()),
+                    z0=float(v[:, 2].min()),
+                    z1=float(v[:, 2].max()),
+                )
             if este_sticla(mesh):
                 self.sticle_muzeu.append((mesh, culoare))
             else:
@@ -444,9 +488,8 @@ class Twin3DWidget(QOpenGLWidget):
         self.meshuri_robot = incarca_meshuri_din_glb(CALE_ROBOT)
 
         # Modelul robotului din glTF are corpul sub axa roților (capul în jos în
-        # convenția Y-up): îl răsturnăm 180° în jurul axei X prin centrul lui,
-        # ca să stea pe roți. (Axele roților sunt pe X, deci direcția înainte
-        # se inversează: unghiurile ancorelor sunt negate mai jos.)
+        # convenția Y-up): îl răsturnăm 180° în jurul axei X prin centrul lui, ca să
+        # stea pe roți. Răsturnarea inversează și sensul „înainte” (devine -Z).
         toate = trimesh.util.concatenate([m for m, _, _ in self.meshuri_robot])
         minime, maxime = toate.bounds
         centru = (minime + maxime) / 2
@@ -461,13 +504,21 @@ class Twin3DWidget(QOpenGLWidget):
             [-(minime[0] + maxime[0]) / 2, -minime[1], -(minime[2] + maxime[2]) / 2], dtype=np.float32
         )
 
-        cilindru = trimesh.creation.cylinder(radius=0.3, height=0.02, sections=48)
+        # Marcaje la fiecare obiectiv: inel plat pe podea + punct central. (Cilindrul
+        # trimesh e în planul x-y — nerotat ar apărea ca o cupolă verticală ieșind din
+        # podea, de asta îl rotesc 90° ca să stea în planul x-z, normala în sus.)
+        inel = trimesh.creation.annulus(r_min=0.20, r_max=0.28, height=0.02, sections=48)
+        inel.apply_transform(rot_x(-90.0))
+        punct = trimesh.creation.cylinder(radius=0.045, height=0.024, sections=24)
+        punct.apply_transform(rot_x(-90.0))
         self.marcaje = []
         for poz, _ in self._ancore.values():
-            m = cilindru.copy()
-            m.apply_translation([poz[0], 0.01, poz[2]])
+            m = inel.copy()
+            m.apply_translation([poz[0], 0.012, poz[2]])
             self.marcaje.append((m, CULOARE_MARCAJ, 1.0))
-        self.baliza_mesh = trimesh.creation.icosphere(subdivisions=2, radius=0.06)
+            p = punct.copy()
+            p.apply_translation([poz[0], 0.014, poz[2]])
+            self.marcaje.append((p, CULOARE_MARCAJ, 1.0))
 
         # ținta inițială = primul obiectiv
         if self._ancore:
@@ -489,7 +540,6 @@ class Twin3DWidget(QOpenGLWidget):
         self._gl_sticle = [self._upload(m, c, ALPHA_STICLA) for m, c in self.sticle_muzeu]
         self._gl_robot = [self._upload(m, c, 1.0) for m, c, _ in self.meshuri_robot]
         self._gl_marcaje = [self._upload(m, c, a) for m, c, a in self.marcaje]
-        self._gl_baliza = self._upload(self.baliza_mesh, (1.0, 0.55, 0.1), 1.0)
 
     def _upload(self, mesh, culoare, alpha) -> MeshGL:
         mg = MeshGL(mesh, culoare, alpha)
@@ -536,8 +586,6 @@ class Twin3DWidget(QOpenGLWidget):
 
     def paintGL(self):
         with self._lock:
-            stare = self._stare
-            nivel = self._nivel
             camera_mod = self._camera
             tinta_poz = None if self._tinta_poz is None else self._tinta_poz.copy()
             tinta_rot = self._tinta_rot
@@ -554,8 +602,9 @@ class Twin3DWidget(QOpenGLWidget):
         if camera_mod == "urmarire":
             ochi, tinta_cam = self._camera_urmarire()
         else:
-            ochi = np.array([0.0, 2.8, -0.6], dtype=np.float32)
-            tinta_cam = np.array([0.0, 0.7, -8.0], dtype=np.float32)
+            # vedere de ansamblu: cât mai în spate și sus, ca să cuprindă tot coridorul
+            ochi = np.array([0.0, 3.25, 0.05], dtype=np.float32)
+            tinta_cam = np.array([0.0, 0.2, -8.5], dtype=np.float32)
         view = lookat(ochi, tinta_cam, np.array([0.0, 1.0, 0.0], dtype=np.float32))
 
         GL.glClear(GL.GL_COLOR_BUFFER_BIT | GL.GL_DEPTH_BUFFER_BIT)
@@ -570,13 +619,6 @@ class Twin3DWidget(QOpenGLWidget):
         model_robot = self._matrice_robot()
         for mg in self._gl_robot:
             mg.draw(self.program, model_robot, view, proj)
-
-        # Baliza: culoare după stare, puls pe nivel audio
-        culoare = CULORI_STARE.get(stare, CULORI_STARE["INIT"])
-        self._gl_baliza.culoare = culoare
-        puls = 1.0 + nivel * 1.2 if stare in ("CAPTEAZA_VOCE", "VORBESTE") else 1.0
-        model_baliza = model_robot @ translatie(0.0, Z_BALIZA, 0.0) @ np.diag([puls, puls, puls, 1.0]).astype(np.float32)
-        self._gl_baliza.draw(self.program, model_baliza, view, proj)
 
         # Sticla (vitrine): transparență, după opace, sortată de la depărtare spre cameră
         GL.glEnable(GL.GL_BLEND)

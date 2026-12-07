@@ -10,7 +10,7 @@ heribot/
 ├── requirements.txt        # versiuni exacte fixate (pip freeze din .venv)
 ├── .env.example            # cheile API (MISTRAL_API_KEY / GEMINI_API_KEY) — .env e ignorat
 ├── models/                 # modelele 3D: muzeu_bucovina.glb, robot_mecanum.glb
-├── firmware/               # firmware Arduino pentru platforma robotică
+├── firmware/               # firmware: ESP32 (server HTTP) + Arduino (motoare)
 └── heribot/                # pachetul aplicației
     ├── __main__.py         # entry point: python -m heribot
     ├── main.py             # controller (worker thread, comenzi vocale/chat)
@@ -19,8 +19,26 @@ heribot/
     ├── ai_client.py        # Mistral (principal) + Gemini (rezervă) / mock local
     ├── audio_engine.py     # TTS (edge-tts, cache) + redare (pygame) + fallback pyttsx3
     ├── obiective.py        # cele 6 obiective ale turului muzeal
+    ├── robot_hardware.py   # client HTTP către ESP32 (robotul fizic)
     └── config.py           # setări și căi
 ```
+
+## Robot fizic (ESP32 → Arduino)
+
+`firmware/esp32/esp32.ino` pornește un server HTTP pe ESP32 (implicit `http://heribot.local`, mDNS), iar `firmware/arduino/arduino.ino` controlează motoarele prin UART. Aplicația se integrează prin `heribot/robot_hardware.py` (`RobotFizic`, client `httpx`):
+
+- la fiecare schimbare de obiectiv (NEXT / NAV) se trimite deplasarea pe coridor (`/move?meters=…`) + virajul spre partea exponatului (`L`/`R`);
+- la STOP / barge-in vocal robotul primește `S` (oprire imediată);
+- telemetria (`/status`: distanță, viteză, stare) este sondată la 1s și afișată în jurnal.
+
+**Mod implicit: ROBOT REAL.** În headerul GUI apar un indicator de conexiune (`🤖 ● conectat` / `🤖 ○ deconectat` / `🖥️ SIMULARE`, sondat la 2s) și un toggle 🤖 ROBOT: REAL ↔ SIMULARE. În mod real, turul **nu pornește** (nici vocal, nici din UI) până când ESP32 nu răspunde la `/status`; în mod simulare robotul fizic nu este atins, doar twin-ul 3D. Setări în `.env`: `HERIBOT_ROBOT=1` (implicit; `0` = pornește direct în simulare), `HERIBOT_ESP32_URL=http://<ip-esp32>`. Demo cu server mock: `python -m heribot.robot_hardware`.
+
+### Localizare, navigație și sincronizare
+
+- **Unde știe robotul că e:** odometrie 1-DOF din 4 encodere (2880 ticks/rot, roți 60 mm), media pe cele 4 roți, zeroată la intrare cu `C`; raportată ca `DATA,distance_m,…` → ESP32 `/status`. Nu există senzor de orientare sau poziție absolută — eroarea se acumulează la derapaje și viraje deschise. (Îmbunătățire viitoare: IMU pentru heading sau marcaje/fiduciali la fiecare exponat.)
+- **Unde trebuie să meargă / când se oprește:** aplicația are harta (distanța pe coridor până la fiecare obiectiv + partea). Delta = `țintă − distanța curentă din telemetrie` (sursa de adevăr), trimisă ca `M<delta>`; Arduino oprește la atingerea țintei pe encodere (`MOVING_DIST` → `IDLE`), cu `S` de urgență și failsafe 2.5 s. Virajul spre exponat e temporizat (`L`/`R` + `S`).
+- **Sincronizare twin ↔ fizic:** fiecare citire `/status` împinge `distance_m` în `Twin3DWidget.seteaza_distanta()` — robotul virtual e poziționat pe coridor după odometria reală; orientarea (fața spre exponat) vine la schimbarea obiectivului.
+- **Pornirea turului:** pornește doar la comandă — voce («start», «începe», «hai») sau text (butonul ▶️ START / «start» în chat), prin starea `ASTEAPTA_START`.
 
 ## Instalare și rulare
 
@@ -43,4 +61,4 @@ python -m heribot.vizualizare_3d --self-test /tmp/frame.png   # măsoară fps ș
 
 ## Digital twin 3D live (PySide6, nativ)
 
-Mediul 3D al muzeului este construit din modelele din `models/` și rulează **în timp real** în tab-ul „🗺️ MUZEU 3D” din GUI, prin `heribot/vizualizare_3d.py` (widget `QOpenGLWidget` + PyOpenGL + trimesh, 30-60 fps pe GPU). Starea robotului (stare, nivel audio, obiectiv curent, cameră) îl conduce în timp real: robotul se deplasează lin la exponatul curent, baliza își schimbă culoarea după stare și pulsează cu nivelul audio, camera în modul „urmarire” poate fi orbitată cu mouse-ul (drag = orbitare, rotiță = zoom), iar vitrinele sunt transparente.
+Mediul 3D al muzeului este construit din modelele din `models/` și rulează **în timp real** în  panoul „🗺️ MUZEU 3D” din panoul principal al GUI, prin `heribot/vizualizare_3d.py` (widget `QOpenGLWidget` + PyOpenGL + trimesh, 30-60 fps pe GPU). Starea robotului (stare, nivel audio, obiectiv curent, cameră) îl conduce în timp real: robotul se deplasează lin la exponatul curent, baliza își schimbă culoarea după stare și pulsează cu nivelul audio, camera în modul „urmarire” poate fi orbitată cu mouse-ul (drag = orbitare, rotiță = zoom), iar vitrinele sunt transparente.
