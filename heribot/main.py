@@ -93,6 +93,7 @@ class HeribotController:
             activ=self.robot_real,
         )
         self._robot_conectat_ultim: bool | None = None
+        self._start_blocat_anuntat = False  # anunțăm vocal/log blocarea doar o dată per episod
         if self.robot.activ:
             self.robot.reset_odometrie()
             self.robot.porneste_telemetrie()
@@ -108,6 +109,7 @@ class HeribotController:
         (True = robot real). În mod real, turul poate porni doar dacă ESP32 răspunde.
         """
         self.robot_real = not self.robot_real
+        self._start_blocat_anuntat = False
         conectat = self.robot.seteaza_activ(self.robot_real)
         if self.robot_real:
             if conectat:
@@ -142,17 +144,25 @@ class HeribotController:
     def _poate_porni_turul(self) -> bool:
         """Poarta de start: în mod ROBOT REAL, turul pornește doar cu robotul conectat."""
         if self.robot_real and not self.robot.este_conectat():
-            self.gui.adauga_log(
-                "Sistem",
-                f"Robotul fizic NU răspunde la {ESP32_URL} — pornește robotul sau comută pe SIMULARE (butonul 🤖 din header), apoi apasă START.",
-                "sys",
-            )
-            self.gui.seteaza_stare(
-                "ASTEAPTA_START",
-                "▶️ ASTEAPT STARTUL TURULUI",
-                f"🤖 robot deconectat ({self.robot.adresa}) — comută pe SIMULARE sau conectează robotul",
-            )
+            if not self._start_blocat_anuntat:
+                # Anunțăm o singură dată per episod (log + răspuns vocal), ca să nu spamăm
+                # dacă utilizatorul repetă «start» cât timp robotul e deconectat.
+                self._start_blocat_anuntat = True
+                self.gui.adauga_log(
+                    "Sistem",
+                    f"Robotul fizic NU răspunde la {ESP32_URL} — pornește robotul sau comută pe SIMULARE (butonul 🤖 din header), apoi spune «start».",
+                    "sys",
+                )
+                self._vorbeste_simplu(
+                    "Robotul fizic nu este conectat. Pornește robotul sau comută pe mod simulare, apoi spune din nou start."
+                )
+                self.gui.seteaza_stare(
+                    "ASTEAPTA_START",
+                    "▶️ ASTEAPT STARTUL TURULUI",
+                    f"🤖 robot deconectat ({self.robot.adresa}) — comută pe SIMULARE sau conectează robotul",
+                )
             return False
+        self._start_blocat_anuntat = False
         return True
 
     def _on_robot_telemetrie(self, distanta_m: float, stare_robot: str):
