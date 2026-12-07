@@ -3,3 +3,5 @@ __pycache__/
 cache_audio/
 Python/cache_audio/
 blender/randari/frame_live.png
+.env
+Python/.env

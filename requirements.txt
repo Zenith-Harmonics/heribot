@@ -1,21 +1,63 @@
-# Dependințe Python pentru heribot (aplicația din Python/).
-# Instalare:  pip install -r requirements.txt
+# Dependințe Python pentru heribot — exact așa cum sunt instalate în .venv (pip freeze).
+# Instalare:  python -m venv .venv && .venv/bin/pip install -r requirements.txt
 #
-# Notă: tkinter este în stdlib, dar pe Linux trebuie și pachetul de sistem
-#   sudo apt install python3-tk portaudio19-dev
-# PyAudio (microfonul) are nevoie de portaudio19-dev înainte de instalare.
-# pyttsx3 are nevoie de espeak pe Linux (fallback vocal offline).
-# Digital twin-ul 3D nu e pachet pip: trebuie doar binarul `blender` în PATH.
+# Notă: tkinter este în stdlib, dar pe Linux trebuie și pachetul de sistem python3-tk;
+# PyAudio are nevoie de portaudio19-dev; pyttsx3 de espeak. Cheile API se pun în Python/.env
+# (vezi Python/.env.example) — .env NU se urcă în git.
+# Digital twin-ul 3D în Blender (blender/) are nevoie doar de binarul blender în PATH.
 
-SpeechRecognition>=3.10   # recunoaștere vocală (inclusiv recognize_google, online)
-PyAudio>=0.2.11            # acces la microfon pentru SpeechRecognition
-edge-tts>=6.1              # sinteză vocală română (online, cache în cache_audio/)
-pygame>=2.5                # redare audio
-pyttsx3>=2.90              # fallback vocal offline (opțional, vezi audio_engine.py)
-google-genai>=1.0          # client Gemini API (mod Live)
-
-# Doar pentru vizualizarea 3D nativă a twin-ului (Python/vizualizare_3d.py, mod PySide6):
-PySide6>=6.6               # QOpenGLWidget — randare OpenGL nativă în fereastră (30-60 fps)
-PyOpenGL>=3.1              # desenare mesh-uri cu shader-e simple
-trimesh>=4.0               # încărcare modele .glb (din models/)
-numpy>=1.26                # matrici de transformare
+aiohappyeyeballs==2.7.1
+aiohttp==3.14.5
+aiosignal==1.4.0
+annotated-types==0.8.0
+anyio==4.16.0
+attrs==26.1.0
+audioop-lts==0.2.2
+certifi==2026.11.20
+cffi==2.1.1
+charset-normalizer==3.5.3
+cryptography==51.0.1
+distro==1.9.0
+edge-tts==7.4.2
+frozenlist==1.8.0
+google-auth==2.63.3
+google-genai==3.7.0
+h11==0.16.0
+httpcore==1.0.9
+httpcore2==2.18.1
+httpx==0.29.0
+httpx2==2.18.1
+idna==3.21
+multidict==7.2.1
+numpy==2.5.5
+propcache==0.5.4
+pyasn1==0.6.5
+pyasn1_modules==0.4.2
+PyAudio==0.2.14
+pycparser==3.12
+pydantic==2.14.4
+pydantic_core==2.50.5
+pygame==2.6.1
+PyOpenGL==3.1.10
+PySide6==6.12.1
+PySide6_Addons==6.12.1
+PySide6_Essentials==6.12.1
+PySide6_Pdf==6.12.1.140
+PySide6_WebEngine==6.12.1.140
+pyttsx3==2.99
+requests==2.34.2
+scipy==1.18.1
+shiboken6==6.12.1
+sniffio==1.3.1
+SpeechRecognition==3.18.0
+standard-aifc==3.13.0
+standard-chunk==3.13.0
+tabulate==0.10.0
+tenacity==9.1.4
+trimesh==5.2.2
+truststore==0.10.5
+typing-inspection==0.4.5
+typing_extensions==4.16.0
+urllib3==2.8.0
+websockets==17.4
+yarl==1.25.1
