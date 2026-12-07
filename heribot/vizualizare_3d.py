@@ -156,6 +156,23 @@ def este_sticla(mesh: trimesh.Trimesh) -> bool:
         return False
 
 
+def repara_franghie(mesh: trimesh.Trimesh, sag: float = 0.31, y_cap_max: float = 0.89):
+    """
+    Frânghiile „L_Rope_*” din muzeu_bucovina.glb au un vârf corupt (spike în sus,
+    y≈1.06, peste bila stâlpului). Reconstruim profilul fiecărei frânghii ca o
+    catenară netedă între cele două capete, păstrând doar coordonatele x/z.
+    """
+    v = mesh.vertices
+    zmin, zmax = float(v[:, 2].min()), float(v[:, 2].max())
+    if zmax - zmin < 1e-6:
+        return
+    capat0 = float(v[np.abs(v[:, 2] - zmin) < 0.05, 1].mean())
+    capat1 = float(v[np.abs(v[:, 2] - zmax) < 0.05, 1].mean())
+    y_cap = min((capat0 + capat1) / 2.0, y_cap_max)  # nu urcăm peste bilele stâlpilor
+    t = (v[:, 2] - zmin) / (zmax - zmin)             # 0..1 pe lungimea frânghiei
+    v[:, 1] = y_cap - sag * (1.0 - (2.0 * t - 1.0) ** 2)
+
+
 def incarca_meshuri_din_glb(cale: str) -> list:
     """
     Returnează [(trimesh.Trimesh în coordonate lume, culoare, este_sticla), ...]
@@ -439,6 +456,8 @@ class Twin3DWidget(QOpenGLWidget):
             matrice, nume_geom = scena_muzeu.graph[nod]
             mesh = scena_muzeu.geometry[nume_geom].copy()
             mesh.apply_transform(matrice)
+            if "Rope" in nume_geom:
+                repara_franghie(mesh)  # repară spike-ul din frânghiile L
             culoare = culoare_material(mesh)
             if este_sticla(mesh):
                 self.sticle_muzeu.append((mesh, culoare))
