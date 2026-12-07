@@ -32,6 +32,7 @@ from config import (
     ESP32_URL,
     ROBOT_FIZIC_ACTIV,
     VITEZA_ROBOT,
+    VIRAJ_MS,
     SCARA_UNITATE_M,
 )
 
@@ -172,12 +173,36 @@ class RobotFizic:
 
     def viraj(self, directie: str, dur_ms: int | None = None):
         """
-        Viraj 90° CLOSED-LOOP pe encodere (Q=stânga / P=dreapta în Arduino) — robotul
-        ajunge efectiv la 90°, nu la cât a apucat într-un timp fix. Fire-and-forget.
+        Viraj 90°. Încearcă CLOSED-LOOP pe encodere (Q=stânga / P=dreapta): dacă în
+        ~0.8s telemetria nu arată TURN_STARTED/LEFT/RIGHT, firmware-ul e vechi (fără Q/P)
+        și face fallback la viraj deschis temporizat (L/R + așteaptă + S). Rulează în
+        thread separat, nu blochează.
         """
         if not self.activ:
             return
-        self.cmd("Q" if directie == "L" else "P")
+        stanga = directie == "L"
+        cod_closed = "Q" if stanga else "P"
+        cod_deschis = "L" if stanga else "R"
+        dur = (VIRAJ_MS if dur_ms is None else dur_ms) / 1000.0
+
+        def _executa():
+            self.cmd(cod_closed)
+            t0 = time.time()
+            while time.time() - t0 < 0.8:
+                st = self.status()
+                if st and (
+                    st.get("state") in ("LEFT", "RIGHT")
+                    or st.get("event") in ("TURN_STARTED", "TURNING", "TURN_DONE")
+                ):
+                    return  # firmware nou: virajul closed-loop e în curs
+                time.sleep(0.1)
+            # firmware vechi, fără Q/P: fallback la viraj temporizat
+            self._log("Firmware fără Q/P (nu s-a văzut TURN_STARTED) — fallback la viraj temporizat L/R+S.")
+            self.cmd(cod_deschis)
+            time.sleep(dur)
+            self.cmd("S")
+
+        threading.Thread(target=_executa, daemon=True, name="robot-viraj").start()
 
     def intoarcere_180(self, directie: str = "L"):
         """
@@ -186,20 +211,11 @@ class RobotFizic:
         """
         if not self.activ:
             return
-        cod = "Q" if directie == "L" else "P"
 
         def _executa():
             for _ in range(2):
-                self.cmd(cod)
-                # așteaptă până la TURN_DONE (max ~4s de siguranță)
-                t0 = time.time()
-                while time.time() - t0 < 4.0:
-                    st = self.status()
-                    if st and st.get("event") == "TURN_DONE":
-                        break
-                    if st and st.get("state") == "IDLE":
-                        break
-                    time.sleep(0.1)
+                self.viraj(directie)  # include fallback la firmware vechi
+                self._asteapta_idle(8.0)
                 time.sleep(0.2)
 
         threading.Thread(target=_executa, daemon=True, name="robot-180").start()
